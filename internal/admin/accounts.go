@@ -2,21 +2,19 @@ package admin
 
 // Accounts page: connect, reconnect, check and disconnect Gmail accounts.
 //
-// Connecting is an OAuth consent flow whose loopback redirect lands on this
-// server at /admin/accounts/callback, protected by OAuth state and PKCE:
+// Connecting is an OAuth consent flow whose loopback redirect lands on the
+// admin port at /admin/accounts/callback, protected by OAuth state and PKCE
+// (there are no admin sessions; see the package docs):
 //
-//  1. POST /admin/accounts/connect (session + CSRF) creates the flow, bound
-//     to the admin session, and returns Google's consent URL. admin.js
-//     navigates there (a plain form post can't redirect off-site under the
-//     CSP's form-action 'self').
-//  2. Google redirects the browser to /admin/accounts/callback. That is a
-//     cross-site navigation, so the SameSite=Strict session cookie is not
-//     sent: the callback only records the code against a known state and
-//     bounces the browser (Refresh header plus a link) to step 3.
-//  3. GET /admin/accounts/finish (session required, and it must be the
-//     session that started the flow) exchanges the code with the PKCE
-//     verifier, reads the account email from users.getProfile, saves the
-//     token in the Keychain and the account row in the store.
+//  1. POST /admin/accounts/connect (same origin + CSRF token) creates the
+//     flow (a random state and PKCE verifier), keeps it in memory, and
+//     returns Google's consent URL. admin.js navigates there (a plain form
+//     post can't redirect off-site under the CSP's form-action 'self').
+//  2. Google redirects the browser to /admin/accounts/callback. The callback
+//     takes the flow for that state (once, before it expires), exchanges the
+//     code with the flow's PKCE verifier, reads the account email from
+//     users.getProfile, saves the token in the Keychain and the account row
+//     in the store, and redirects to the Accounts page.
 
 import (
 	"context"
@@ -26,7 +24,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,8 +40,7 @@ func init() {
 	registerRoutes(func(a *Admin, rt *Router) {
 		rt.Page("GET "+Prefix+"/accounts", a.accountsPage)
 		rt.Action("POST "+Prefix+"/accounts/connect", a.accountConnect)
-		rt.Public("GET "+Prefix+"/accounts/callback", a.accountCallback)
-		rt.Page("GET "+Prefix+"/accounts/finish", a.accountFinish)
+		rt.Page("GET "+Prefix+"/accounts/callback", a.accountCallback)
 		rt.Action("POST "+Prefix+"/accounts/{id}/check", a.accountCheck)
 		rt.Action("POST "+Prefix+"/accounts/{id}/disconnect", a.accountDisconnect)
 	})
@@ -95,15 +91,10 @@ func (g *gmailAccounts) tokens() gmailsrc.SecretsTokenStore {
 	return gmailsrc.SecretsTokenStore{Store: g.cfg.Secrets}
 }
 
-// pendingAuth is a consent flow between connect and finish.
+// pendingAuth is a consent flow between connect and the callback.
 type pendingAuth struct {
 	flow    *gmailsrc.AuthFlow
-	session string // Session.key() of the admin who started it
 	expires time.Time
-	// Set by the callback.
-	returned bool
-	code     string
-	denied   string
 }
 
 func (g *gmailAccounts) put(p *pendingAuth, now time.Time) {
@@ -123,26 +114,16 @@ func (g *gmailAccounts) put(p *pendingAuth, now time.Time) {
 	g.flows[p.flow.State] = p
 }
 
-// callback records Google's answer for state. It fails for an unknown or
-// expired state, or one that already had its callback.
-func (g *gmailAccounts) callback(state, code, denied string, now time.Time) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	p, ok := g.flows[state]
-	if !ok || now.After(p.expires) || p.returned {
-		return false
+// take removes and returns the flow for state, so each state is answered
+// once. It fails for an empty, unknown or expired state.
+func (g *gmailAccounts) take(state string, now time.Time) (*pendingAuth, bool) {
+	if state == "" {
+		return nil, false
 	}
-	p.returned, p.code, p.denied = true, code, denied
-	return true
-}
-
-// take removes and returns the flow for state if session started it and its
-// callback has arrived.
-func (g *gmailAccounts) take(state, session string, now time.Time) (*pendingAuth, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	p, ok := g.flows[state]
-	if !ok || p.session != session || !p.returned {
+	if !ok {
 		return nil, false
 	}
 	delete(g.flows, state)
@@ -163,8 +144,6 @@ type accountRow struct {
 type accountsData struct {
 	Configured bool
 	Accounts   []accountRow
-	// Continue is set on the callback page: where the browser goes next.
-	Continue string
 }
 
 var stateLabels = map[store.AccountState]string{
@@ -218,11 +197,6 @@ func (a *Admin) renderAccounts(w http.ResponseWriter, r *http.Request, status in
 }
 
 func (a *Admin) accountsError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	if _, ok := SessionFrom(r.Context()); !ok {
-		// Signed out (the callback): show the message without account data.
-		a.render(w, r, status, "accounts.html", View{Title: "Accounts", Error: msg})
-		return
-	}
 	a.renderAccounts(w, r, status, View{Error: msg})
 }
 
@@ -240,51 +214,42 @@ func (a *Admin) accountConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	s, _ := SessionFrom(r.Context())
 	flow, err := gmailsrc.NewAuthFlow(a.origin + Prefix + "/accounts/callback")
 	if err != nil {
 		writeServerError(w, "start OAuth flow", err)
 		return
 	}
-	a.gmail.put(&pendingAuth{flow: flow, session: s.key(), expires: a.now().Add(authFlowTTL)}, a.now())
+	a.gmail.put(&pendingAuth{flow: flow, expires: a.now().Add(authFlowTTL)}, a.now())
 	writeJSON(w, http.StatusOK, map[string]string{
 		"redirect": flow.AuthCodeURL(a.gmail.cfg.OAuth, strings.TrimSpace(req.Email)),
 	})
 }
 
+// accountCallback is where Google sends the browser back. It is a GET
+// from a cross-site navigation, so it carries nothing but Google's query.
+// What makes it safe is the flow held in memory: the state must name a flow
+// that POST /admin/accounts/connect (same-origin, CSRF token) started on
+// this server in the last authFlowTTL, each state works once, and the code
+// is only redeemable with that flow's PKCE verifier, which never left the
+// server.
 func (a *Admin) accountCallback(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	state := q.Get("state")
-	if a.gmail == nil || state == "" || !a.gmail.callback(state, q.Get("code"), q.Get("error"), a.now()) {
-		a.accountsError(w, r, http.StatusBadRequest,
-			"This Gmail sign-in is unknown, expired or already used. Start again from the Accounts page.")
-		return
-	}
-	next := Prefix + "/accounts/finish?state=" + url.QueryEscape(state)
-	// The session cookie wasn't sent on Google's cross-site redirect, but it
-	// is on this same-site navigation.
-	w.Header().Set("Refresh", "0; url="+next)
-	a.render(w, r, http.StatusOK, "accounts.html", View{Title: "Connecting Gmail", Data: accountsData{Continue: next}})
-}
-
-func (a *Admin) accountFinish(w http.ResponseWriter, r *http.Request) {
 	if a.gmail == nil {
 		a.accountsError(w, r, http.StatusServiceUnavailable, "Gmail isn't configured on this server.")
 		return
 	}
-	s, _ := SessionFrom(r.Context())
-	p, ok := a.gmail.take(r.URL.Query().Get("state"), s.key(), a.now())
+	q := r.URL.Query()
+	p, ok := a.gmail.take(q.Get("state"), a.now())
 	if !ok {
 		a.accountsError(w, r, http.StatusBadRequest,
-			"This Gmail sign-in is unknown, expired or already used. Start again.")
+			"This Gmail sign-in is unknown, expired or already used. Start again from the Accounts page.")
 		return
 	}
-	if p.denied != "" {
-		a.accountsError(w, r, http.StatusBadRequest, "Google didn't authorize MailBroker: "+p.denied)
+	if denied := q.Get("error"); denied != "" {
+		a.accountsError(w, r, http.StatusBadRequest, "Google didn't authorize MailBroker: "+denied)
 		return
 	}
 	g := a.gmail.cfg
-	email, err := p.flow.Finish(r.Context(), g.OAuth, p.code, a.gmail.tokens(), g.ClientOptions...)
+	email, err := p.flow.Finish(r.Context(), g.OAuth, q.Get("code"), a.gmail.tokens(), g.ClientOptions...)
 	if err != nil {
 		log.Printf("admin: finish Gmail authorization: %v", err)
 		a.accountsError(w, r, http.StatusBadGateway, "Connecting Gmail failed: "+err.Error())

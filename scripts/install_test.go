@@ -111,6 +111,33 @@ func TestPrintPlistEscapesAndEnv(t *testing.T) {
 	}
 }
 
+// TestPrintPlistPorts: PORT and ADMIN_PORT become serve's -port and
+// -admin-port flags, each only when set (otherwise the config file's ports
+// apply).
+func TestPrintPlistPorts(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		args []string
+	}{
+		{map[string]string{"PORT": "18025", "ADMIN_PORT": "18026"}, []string{"serve", "-port", "18025", "-admin-port", "18026"}},
+		{map[string]string{"ADMIN_PORT": "18026"}, []string{"serve", "-admin-port", "18026"}},
+		{map[string]string{"PORT": "18025"}, []string{"serve", "-port", "18025"}},
+		{map[string]string{}, []string{"serve"}},
+	} {
+		p := decodePlist(t, []byte(run(t, "install.sh", tc.env, "--print-plist")))
+		if got := p.ProgramArguments[1:]; !reflect.DeepEqual(got, tc.args) {
+			t.Errorf("env %v: arguments %q, want %q", tc.env, got, tc.args)
+		}
+	}
+	for _, env := range []string{"PORT=8025 ADMIN_PORT=8025", "ADMIN_PORT=80x"} {
+		cmd := exec.Command("sh", "install.sh", "--print-plist")
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, strings.Fields(env)...)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Errorf("%s: want an error, got:\n%s", env, out)
+		}
+	}
+}
+
 func TestPrintPlistRejectsBadServiceEnv(t *testing.T) {
 	cmd := exec.Command("sh", "install.sh", "--print-plist")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "SERVICE_ENV=JUSTANAME"}

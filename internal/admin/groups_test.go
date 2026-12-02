@@ -87,7 +87,7 @@ func TestParseMembers(t *testing.T) {
 
 func TestCreateGroupQueuesMembershipChanges(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	if err := e.store.SetTimeZone(ctx, "America/Los_Angeles"); err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestCreateGroupQueuesMembershipChanges(t *testing.T) {
 
 func TestEditGroupAppliesChanges(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	fake := &fakeGroupSync{st: e.store}
 	e.admin.SetGroupSync(fake)
@@ -263,7 +263,7 @@ func (e *testEnv) storedThread(acct store.Account, gmailID, from, subject string
 
 func TestEditGroupWithRealSyncerPurgesUnmatchedThreads(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	acct, err := e.store.CreateAccount(ctx, "me@mine.com")
 	if err != nil {
@@ -304,7 +304,7 @@ func TestEditGroupWithRealSyncerPurgesUnmatchedThreads(t *testing.T) {
 
 func TestDeleteGroupConfirmsAndPurges(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	acct, _ := e.store.CreateAccount(ctx, "me@mine.com")
 	boat, tax := e.group("Boat Project"), e.group("Taxes")
@@ -355,17 +355,14 @@ func TestDeleteGroupConfirmsAndPurges(t *testing.T) {
 	wantStatus(t, "delete again", b.postForm(path, url.Values{"confirm": {"delete"}}), http.StatusNotFound)
 }
 
-func TestGroupsRequireSessionAndCSRF(t *testing.T) {
+func TestGroupsRequireOriginAndCSRF(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	g := e.group("Boat Project")
-	anon := e.browser()
-	for _, p := range []string{"/admin/groups", "/admin/groups/new", groupURL(g.ID), groupURL(g.ID) + "/delete"} {
-		wantRedirect(t, p+" signed out", anon.get(p), "/admin/login")
-	}
-	form := url.Values{"name": {"x"}, "start_date": {"2026-09-01"}, "deadline": {"1"}, "confirm": {"delete"}, "csrf": {"x"}}
-	wantStatus(t, "create signed out", anon.postForm("/admin/groups", form), http.StatusUnauthorized)
-	wantStatus(t, "delete signed out", anon.postForm(groupURL(g.ID)+"/delete", form), http.StatusUnauthorized)
+	form := url.Values{"name": {"x"}, "start_date": {"2026-09-01"}, "deadline": {"1"}, "confirm": {"delete"}, "csrf": {b.csrf}}
+	cross := map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": "http://evil.example"}
+	wantStatus(t, "create cross-origin", b.do("POST", "/admin/groups", []byte(form.Encode()), cross), http.StatusForbidden)
+	wantStatus(t, "delete cross-origin", b.do("POST", groupURL(g.ID)+"/delete", []byte(form.Encode()), cross), http.StatusForbidden)
 
 	wantStatus(t, "groups page", b.get("/admin/groups"), http.StatusOK)
 	form.Set("csrf", "wrong")

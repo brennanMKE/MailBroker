@@ -2,7 +2,7 @@
 // senders out of Gmail into an encrypted local store, and lets AI agents
 // query that store with group-scoped keys over MCP and REST.
 //
-//	mailbroker serve     run the web admin (/admin/), MCP (/mcp) and REST (/api/) on localhost
+//	mailbroker serve     run MCP (/mcp) and REST (/api/) on the agent port and the web admin (/admin/) on the admin port
 //	mailbroker mcp       serve MCP over stdio as the agent key in $MAILBROKER_KEY
 //	mailbroker version   print the version
 //
@@ -42,11 +42,19 @@ var version = agentapi.Version
 const usage = `usage: mailbroker [-config path] <command>
 
 commands:
-  serve     run the web admin, MCP (/mcp) and REST (/api/) on http://localhost:<port>
+  serve     run MCP (/mcp) and REST (/api/) on http://localhost:<port> (default 8025)
+            and the web admin on http://localhost:<admin_port>/admin/ (default 8026)
   mcp       serve MCP over stdin/stdout as the agent key in $MAILBROKER_KEY
   version   print the version
 
-The config file is optional; see the README for its settings.
+flags:
+  -config path       the config file
+  -port N            the agent port (overrides the config's port)
+  -admin-port N      the admin port (overrides the config's admin_port)
+
+The config file is optional; see the README for its settings. Agent sandboxes
+may allow the agent port but must not allow the admin port: the admin has no
+login.
 `
 
 func main() {
@@ -74,6 +82,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	global := flag.NewFlagSet("mailbroker", flag.ContinueOnError)
 	global.SetOutput(io.Discard)
 	cfgFlag := global.String("config", "", "path to the config file")
+	portFlag := global.Int("port", 0, "agent port")
+	adminPortFlag := global.Int("admin-port", 0, "admin port")
 	if err := global.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
@@ -85,6 +95,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	sub := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	sub.SetOutput(io.Discard)
 	sub.StringVar(cfgFlag, "config", *cfgFlag, "path to the config file")
+	sub.IntVar(portFlag, "port", *portFlag, "agent port")
+	sub.IntVar(adminPortFlag, "admin-port", *adminPortFlag, "admin port")
 	if err := sub.Parse(rest); err != nil {
 		return usageError{err.Error()}
 	}
@@ -108,6 +120,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.overridePorts(*portFlag, *adminPortFlag); err != nil {
+		return usageError{err.Error()}
+	}
 	if cmd == "mcp" {
 		token, err := agentapi.KeyFromEnv()
 		if err != nil {
@@ -115,11 +130,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return runMCP(ctx, cfg, keychain(), token)
 	}
-	ln, err := listen(cfg.Port)
+	agentLn, err := listen(cfg.Port)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, cfg, keychain(), ln, stdout)
+	adminLn, err := listen(cfg.AdminPort)
+	if err != nil {
+		agentLn.Close()
+		return err
+	}
+	return serve(ctx, cfg, keychain(), agentLn, adminLn, stdout)
 }
 
 // keychain is the secrets store: the login Keychain under com.mailbroker,
@@ -164,9 +184,11 @@ func oauthConfig(path string) (*oauth2.Config, error) {
 	return gmailsrc.OAuthConfig(path)
 }
 
-// serve runs the server on ls until ctx is done.
-func serve(ctx context.Context, cfg *Config, sec secrets.Store, ls listeners, stdout io.Writer) error {
-	defer ls.Close()
+// serve runs the agent API on agentLs and the web admin on adminLs until ctx
+// is done.
+func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs listeners, stdout io.Writer) error {
+	defer agentLs.Close()
+	defer adminLs.Close()
 	oc, err := oauthConfig(cfg.CredentialsFile)
 	if err != nil {
 		return err
@@ -179,31 +201,31 @@ func serve(ctx context.Context, cfg *Config, sec secrets.Store, ls listeners, st
 		DBPath:       cfg.Database,
 		OAuth:        oc,
 		SyncInterval: time.Duration(cfg.SyncInterval),
-		Port:         cfg.Port,
+		AgentPort:    cfg.Port,
+		AdminPort:    cfg.AdminPort,
 		Logf:         log.Printf,
 	})
 	if err != nil {
 		return err
 	}
 	defer a.Close()
-	if _, err := a.Admin.PrintSetupCode(stdout); err != nil {
-		return err
-	}
 	if err := a.Start(ctx); err != nil {
 		return err
 	}
 
-	srv := &http.Server{
-		Handler:           a.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+	servers := []*http.Server{
+		{Handler: a.AgentHandler(), ReadHeaderTimeout: 10 * time.Second},
+		{Handler: a.AdminHandler(), ReadHeaderTimeout: 10 * time.Second},
 	}
-	errc := make(chan error, len(ls))
-	for _, l := range ls {
-		go func(l net.Listener) { errc <- srv.Serve(l) }(l)
+	errc := make(chan error, len(agentLs)+len(adminLs))
+	for i, ls := range []listeners{agentLs, adminLs} {
+		for _, l := range ls {
+			go func(srv *http.Server, l net.Listener) { errc <- srv.Serve(l) }(servers[i], l)
+		}
 	}
-	origin := a.Admin.Origin()
-	fmt.Fprintf(stdout, "MailBroker %s on %s/  (admin %s/admin/, MCP %s/mcp, REST %s/api/)\n",
-		version, origin, origin, origin, origin)
+	agent := fmt.Sprintf("http://localhost:%d", cfg.Port)
+	fmt.Fprintf(stdout, "MailBroker %s\n  admin:  %s/admin/  (open in your browser; agent sandboxes must not allow this port)\n  agents: %s/mcp (MCP), %s/api/ (REST)\n",
+		version, a.Admin.Origin(), agent, agent)
 
 	select {
 	case <-ctx.Done():
@@ -214,7 +236,7 @@ func serve(ctx context.Context, cfg *Config, sec secrets.Store, ls listeners, st
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdown)
+	return errors.Join(servers[0].Shutdown(shutdown), servers[1].Shutdown(shutdown))
 }
 
 // runMCP serves MCP over stdio. It opens the same database as serve, which

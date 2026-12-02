@@ -62,19 +62,23 @@ func dueAt(t *testing.T, st *store.Store, threadID, groupID int64) time.Time {
 	return *ts.DueAt
 }
 
-func TestSettingsPageRequiresSession(t *testing.T) {
+func TestSettingsWritesRequireOrigin(t *testing.T) {
 	e := newEnv(t)
-	e.setup()
-	anon := e.browser()
-	wantRedirect(t, "signed-out settings", anon.get("/admin/settings"), "/admin/login")
+	b := e.open()
+	wantStatus(t, "settings page", b.get("/admin/settings"), http.StatusOK)
 	for _, p := range []string{"/admin/settings/timezone", "/admin/settings/holidays", "/admin/settings/holidays/remove"} {
-		wantStatus(t, "signed-out POST "+p, anon.postForm(p, url.Values{}), http.StatusUnauthorized)
+		body := url.Values{"timezone": {"Asia/Tokyo"}, "date": {"2026-12-25"}, "csrf": {b.csrf}}.Encode()
+		r := b.do("POST", p, []byte(body), map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": "http://evil.example"})
+		wantStatus(t, "cross-origin POST "+p, r, http.StatusForbidden)
+	}
+	if tz, _ := e.store.TimeZone(context.Background()); tz != "" {
+		t.Fatalf("time zone changed to %q by a cross-origin request", tz)
 	}
 }
 
 func TestSettingsWritesRequireCSRF(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	b.get("/admin/settings")
 	for _, tc := range []struct {
 		path string
@@ -97,7 +101,7 @@ func TestSettingsWritesRequireCSRF(t *testing.T) {
 
 func TestSettingsPageShowsSystemZoneByDefault(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	r := b.get("/admin/settings")
 	wantStatus(t, "settings page", r, http.StatusOK)
 	sys := systemZone()
@@ -118,7 +122,7 @@ func TestSettingsPageShowsSystemZoneByDefault(t *testing.T) {
 
 func TestSettingsTimeZone(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	b.get("/admin/settings")
 
@@ -155,7 +159,7 @@ func TestSettingsTimeZone(t *testing.T) {
 
 func TestSettingsHolidays(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	b.get("/admin/settings")
 
@@ -216,7 +220,7 @@ func TestSettingsHolidays(t *testing.T) {
 // Changing the time zone or holidays recomputes existing thread deadlines.
 func TestSettingsChangesRecomputeStatus(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
 	if err := e.store.SetTimeZone(ctx, "America/Los_Angeles"); err != nil {
 		t.Fatal(err)

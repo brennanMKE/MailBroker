@@ -29,7 +29,7 @@ type threadFixture struct {
 func newThreadFixture(t *testing.T) (*threadFixture, *browser) {
 	t.Helper()
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	f := &threadFixture{e: e, ctx: context.Background()}
 	st := e.store
 	if err := st.SetTimeZone(f.ctx, "UTC"); err != nil {
@@ -169,13 +169,13 @@ func TestThreadsPageFiltersByGroupAndStatus(t *testing.T) {
 	wantStatus(t, "bad status", b.get("/admin/threads?status=bogus"), http.StatusBadRequest)
 	wantStatus(t, "bad group", b.get("/admin/threads?group=x"), http.StatusBadRequest)
 
-	// Signed out: redirected to sign-in.
+	// No sign-in: a fresh browser sees the pages.
 	anon := f.e.browser()
-	if r := anon.get("/admin/threads"); r.status != http.StatusSeeOther {
-		t.Errorf("signed-out threads: status %d", r.status)
+	if r := anon.get("/admin/threads"); r.status != http.StatusOK {
+		t.Errorf("fresh browser threads: status %d", r.status)
 	}
-	if r := anon.get("/admin/audit"); r.status != http.StatusSeeOther {
-		t.Errorf("signed-out audit: status %d", r.status)
+	if r := anon.get("/admin/audit"); r.status != http.StatusOK {
+		t.Errorf("fresh browser audit: status %d", r.status)
 	}
 }
 
@@ -187,9 +187,11 @@ func TestDismissAndUndoFromThreadsPage(t *testing.T) {
 	undo := fmt.Sprintf("/admin/threads/%d/groups/%d/undo", id, f.boat)
 	b.get("/admin/threads")
 
-	// Without the CSRF token: refused.
+	// Without the CSRF token, or from another origin: refused.
 	r := b.do("POST", dismiss, []byte("note=x"), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 	wantStatus(t, "dismiss without csrf", r, http.StatusForbidden)
+	r = b.do("POST", dismiss, []byte("note=x&csrf="+b.csrf), map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": "http://evil.example"})
+	wantStatus(t, "cross-origin dismiss", r, http.StatusForbidden)
 
 	ret := fmt.Sprintf("/admin/threads?group=%d&status=needs_reply", f.boat)
 	r = b.postForm(dismiss, url.Values{"note": {"  Handled by phone  "}, "return": {ret}})

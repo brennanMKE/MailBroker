@@ -15,16 +15,20 @@ import (
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
-const testPort = 18025
+const (
+	testAgentPort = 18025
+	testAdminPort = 18026
+)
 
 func newTestApp(t *testing.T, oauth *oauth2.Config) *App {
 	t.Helper()
 	a, err := New(context.Background(), Config{
-		Secrets: secrets.NewMemory(),
-		DBPath:  filepath.Join(t.TempDir(), "mailbroker.db"),
-		OAuth:   oauth,
-		Port:    testPort,
-		Logf:    t.Logf,
+		Secrets:   secrets.NewMemory(),
+		DBPath:    filepath.Join(t.TempDir(), "mailbroker.db"),
+		OAuth:     oauth,
+		AgentPort: testAgentPort,
+		AdminPort: testAdminPort,
+		Logf:      t.Logf,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -44,50 +48,16 @@ func do(h http.Handler, method, host, path string, hdr ...string) *httptest.Resp
 	return w
 }
 
-func TestHandlerRoutes(t *testing.T) {
-	a := newTestApp(t, nil)
-	if a.Admin == nil {
-		t.Fatal("Admin is nil with a Port set")
-	}
-	if code, ok := a.Admin.SetupCode(); !ok || code == "" {
-		t.Fatal("no setup code on first run")
-	}
-	h := a.Handler()
-	local := "localhost:18025"
+type routeCase struct {
+	name, method, host, path string
+	hdr                      []string
+	code                     int
+	location                 string // expected Location, if a redirect
+	body                     string // substring of the body
+}
 
-	tests := []struct {
-		name, method, host, path string
-		hdr                      []string
-		code                     int
-		location                 string // expected Location, if a redirect
-		body                     string // substring of the body
-	}{
-		{name: "healthz", method: "GET", host: local, path: "/healthz", code: 200, body: "ok"},
-		{name: "healthz on 127.0.0.1", method: "GET", host: "127.0.0.1:18025", path: "/healthz", code: 200, body: "ok"},
-		{name: "root redirects to admin", method: "GET", host: local, path: "/", code: 302, location: "/admin/"},
-		{name: "/admin redirects to /admin/", method: "GET", host: local, path: "/admin", code: 302, location: "/admin/"},
-		{name: "admin home needs sign-in", method: "GET", host: local, path: "/admin/", code: 303, location: "/admin/login"},
-		{name: "setup page", method: "GET", host: local, path: "/admin/setup", code: 200, body: "setup code"},
-		{name: "favicon", method: "GET", host: local, path: "/admin/static/favicon.png", code: 200},
-		{name: "apple touch icon", method: "GET", host: local, path: "/admin/static/apple-touch-icon.png", code: 200},
-		{name: "favicon.ico", method: "GET", host: local, path: "/favicon.ico", code: 302, location: "/admin/static/favicon.png"},
-		{name: "127.0.0.1 admin goes to localhost", method: "GET", host: "127.0.0.1:18025", path: "/admin/setup?x=1",
-			code: 302, location: "http://localhost:18025/admin/setup?x=1"},
-		{name: "::1 root goes to localhost", method: "GET", host: "[::1]:18025", path: "/",
-			code: 302, location: "http://localhost:18025/"},
-		{name: "mcp without key", method: "POST", host: local, path: "/mcp", code: 401},
-		{name: "mcp on 127.0.0.1 without key", method: "POST", host: "127.0.0.1:18025", path: "/mcp", code: 401},
-		{name: "rest without key", method: "GET", host: local, path: "/api/groups", code: 401},
-		{name: "rest with a bad key", method: "GET", host: local, path: "/api/groups",
-			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 401},
-		{name: "admin refuses agent keys", method: "GET", host: local, path: "/admin/",
-			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 403},
-		{name: "foreign host", method: "GET", host: "evil.example:18025", path: "/healthz", code: 403},
-		{name: "foreign host on mcp", method: "POST", host: "evil.example", path: "/mcp", code: 403},
-		{name: "unknown path", method: "GET", host: local, path: "/nope", code: 404},
-		{name: "old prototype REST is gone", method: "GET", host: local, path: "/api/messages",
-			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 401},
-	}
+func runRoutes(t *testing.T, h http.Handler, tests []routeCase) {
+	t.Helper()
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			w := do(h, tc.method, tc.host, tc.path, tc.hdr...)
@@ -104,19 +74,103 @@ func TestHandlerRoutes(t *testing.T) {
 	}
 }
 
-func TestNoAdminWithoutPort(t *testing.T) {
+// TestAgentHandlerRoutes: the agent port serves only the agent API and
+// /healthz. The admin is 404 there, so a sandbox that allows the agent port
+// doesn't reach the admin.
+func TestAgentHandlerRoutes(t *testing.T) {
+	a := newTestApp(t, nil)
+	local := "localhost:18025"
+	runRoutes(t, a.AgentHandler(), []routeCase{
+		{name: "healthz", method: "GET", host: local, path: "/healthz", code: 200, body: "ok"},
+		{name: "healthz on 127.0.0.1", method: "GET", host: "127.0.0.1:18025", path: "/healthz", code: 200, body: "ok"},
+		{name: "mcp without key", method: "POST", host: local, path: "/mcp", code: 401},
+		{name: "mcp on 127.0.0.1 without key", method: "POST", host: "127.0.0.1:18025", path: "/mcp", code: 401},
+		{name: "rest without key", method: "GET", host: local, path: "/api/groups", code: 401},
+		{name: "rest with a bad key", method: "GET", host: local, path: "/api/groups",
+			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 401},
+		{name: "old prototype REST is gone", method: "GET", host: local, path: "/api/messages",
+			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 401},
+		{name: "no admin on the agent port", method: "GET", host: local, path: "/admin/", code: 404},
+		{name: "no admin pages on the agent port", method: "GET", host: local, path: "/admin/keys", code: 404},
+		{name: "no admin writes on the agent port", method: "POST", host: local, path: "/admin/keys", code: 404},
+		{name: "no admin assets on the agent port", method: "GET", host: local, path: "/admin/static/admin.js", code: 404},
+		{name: "no OAuth callback on the agent port", method: "GET", host: local, path: "/admin/accounts/callback?state=x", code: 404},
+		{name: "root is 404", method: "GET", host: local, path: "/", code: 404},
+		{name: "foreign host", method: "GET", host: "evil.example:18025", path: "/healthz", code: 403},
+		{name: "foreign host on mcp", method: "POST", host: "evil.example", path: "/mcp", code: 403},
+	})
+}
+
+// TestAdminHandlerRoutes: the admin port serves the admin with no sign-in,
+// and the agent API is 404 there.
+func TestAdminHandlerRoutes(t *testing.T) {
+	a := newTestApp(t, nil)
+	if a.Admin == nil {
+		t.Fatal("Admin is nil with an AdminPort set")
+	}
+	if got := a.Admin.Origin(); got != "http://localhost:18026" {
+		t.Fatalf("admin origin %q", got)
+	}
+	local := "localhost:18026"
+	runRoutes(t, a.AdminHandler(), []routeCase{
+		{name: "healthz", method: "GET", host: local, path: "/healthz", code: 200, body: "ok"},
+		{name: "root redirects to admin", method: "GET", host: local, path: "/", code: 302, location: "/admin/"},
+		{name: "/admin redirects to /admin/", method: "GET", host: local, path: "/admin", code: 302, location: "/admin/"},
+		{name: "admin home, no sign-in", method: "GET", host: local, path: "/admin/", code: 200, body: "Agent keys"},
+		{name: "keys page, no sign-in", method: "GET", host: local, path: "/admin/keys", code: 200},
+		{name: "no sign-in page", method: "GET", host: local, path: "/admin/login", code: 404},
+		{name: "no setup page", method: "GET", host: local, path: "/admin/setup", code: 404},
+		{name: "favicon", method: "GET", host: local, path: "/admin/static/favicon.png", code: 200},
+		{name: "apple touch icon", method: "GET", host: local, path: "/admin/static/apple-touch-icon.png", code: 200},
+		{name: "favicon.ico", method: "GET", host: local, path: "/favicon.ico", code: 302, location: "/admin/static/favicon.png"},
+		{name: "127.0.0.1 admin goes to localhost", method: "GET", host: "127.0.0.1:18026", path: "/admin/keys?x=1",
+			code: 302, location: "http://localhost:18026/admin/keys?x=1"},
+		{name: "::1 root goes to localhost", method: "GET", host: "[::1]:18026", path: "/",
+			code: 302, location: "http://localhost:18026/"},
+		{name: "admin refuses agent keys", method: "GET", host: local, path: "/admin/",
+			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 403},
+		{name: "cross-origin admin write", method: "POST", host: local, path: "/admin/keys",
+			hdr: []string{"Origin", "http://evil.example"}, code: 403},
+		{name: "admin write without Origin", method: "POST", host: local, path: "/admin/keys", code: 403},
+		{name: "same-origin admin write without CSRF", method: "POST", host: local, path: "/admin/keys",
+			hdr: []string{"Origin", "http://localhost:18026"}, code: 403, body: "CSRF"},
+		{name: "no mcp on the admin port", method: "POST", host: local, path: "/mcp", code: 404},
+		{name: "no mcp GET on the admin port", method: "GET", host: local, path: "/mcp", code: 404},
+		{name: "no REST on the admin port", method: "GET", host: local, path: "/api/groups",
+			hdr: []string{"Authorization", "Bearer mb_nope"}, code: 404},
+		{name: "foreign host", method: "GET", host: "evil.example:18026", path: "/admin/", code: 403},
+		{name: "unknown path", method: "GET", host: local, path: "/nope", code: 404},
+	})
+}
+
+func TestAdminPortNeedsDistinctAgentPort(t *testing.T) {
+	for _, agent := range []int{0, testAdminPort} {
+		_, err := New(context.Background(), Config{
+			Secrets:   secrets.NewMemory(),
+			DBPath:    filepath.Join(t.TempDir(), "mailbroker.db"),
+			AgentPort: agent,
+			AdminPort: testAdminPort,
+		})
+		if err == nil {
+			t.Errorf("New with admin port %d and agent port %d succeeded", testAdminPort, agent)
+		}
+	}
+}
+
+func TestNoAdminWithoutAdminPort(t *testing.T) {
 	a, err := New(context.Background(), Config{
-		Secrets: secrets.NewMemory(),
-		DBPath:  filepath.Join(t.TempDir(), "mailbroker.db"),
+		Secrets:   secrets.NewMemory(),
+		DBPath:    filepath.Join(t.TempDir(), "mailbroker.db"),
+		AgentPort: testAgentPort,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
 	if a.Admin != nil {
-		t.Fatal("Admin built without a Port")
+		t.Fatal("Admin built without an AdminPort")
 	}
-	if w := do(a.Handler(), "GET", "localhost", "/admin/"); w.Code != 404 {
+	if w := do(a.AdminHandler(), "GET", "localhost", "/admin/"); w.Code != 404 {
 		t.Fatalf("/admin/ without admin = %d, want 404", w.Code)
 	}
 }

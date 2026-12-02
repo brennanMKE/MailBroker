@@ -1,9 +1,5 @@
 {{define "content"}}
 {{with .Data}}
-{{if .Continue}}
-<h1>Connecting Gmail</h1>
-<p class="sub">Returning to MailBroker to finish. <a href="{{.Continue}}">Continue</a> if nothing happens.</p>
-{{else}}
 <h1>Accounts</h1>
 <p class="sub">The Gmail accounts MailBroker reads, with read-only access. Tokens are kept in the macOS Keychain.</p>
 {{if not .Configured}}<p class="flash err">No Google OAuth client is configured on this server, so accounts can't be connected.</p>{{end}}
@@ -54,7 +50,6 @@
   <button>Connect Gmail</button>
   <span class="status" data-status role="status"></span>
 </form>
-{{end}}
 {{end}}
 {{end}}
 {{end}}

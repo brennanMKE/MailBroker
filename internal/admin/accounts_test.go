@@ -134,7 +134,7 @@ func newAccountsEnv(t *testing.T) *accountsEnv {
 	return ae
 }
 
-// connect starts a flow from b's session and returns Google's consent URL.
+// connect starts a flow from b and returns Google's consent URL.
 func (ae *accountsEnv) connect(b *browser, body any) string {
 	ae.t.Helper()
 	b.get("/admin/accounts")
@@ -147,23 +147,28 @@ func (ae *accountsEnv) connect(b *browser, body any) string {
 	return out.Redirect
 }
 
-// callback follows Google's redirect from a browser with no cookies (the
-// SameSite=Strict session cookie isn't sent cross-site) and returns where
-// the page sends the browser next.
-func (ae *accountsEnv) callback(callbackURL string) string {
+// callback follows Google's redirect in a fresh browser: the callback is a
+// cross-site navigation that carries nothing but Google's query, so nothing
+// from the browser that started the flow may be needed.
+func (ae *accountsEnv) callback(callbackURL string) resp {
 	ae.t.Helper()
-	u, _ := url.Parse(callbackURL)
-	r := ae.browser().get(u.RequestURI())
-	wantStatus(ae.t, "callback", r, http.StatusOK)
-	refresh := r.header.Get("Refresh")
-	_, next, ok := strings.Cut(refresh, "url=")
-	if !ok || !strings.HasPrefix(next, "/admin/accounts/finish?state=") {
-		ae.t.Fatalf("callback Refresh header %q", refresh)
+	u, err := url.Parse(callbackURL)
+	if err != nil {
+		ae.t.Fatal(err)
 	}
-	if !strings.Contains(string(r.body), "Continue") {
-		ae.t.Fatalf("callback page has no continue link: %s", r.body)
+	if want := ae.admin.Origin() + "/admin/accounts/callback"; u.Scheme+"://"+u.Host+u.Path != want {
+		ae.t.Fatalf("callback URL %s, want %s", callbackURL, want)
 	}
-	return next
+	return ae.browser().do("GET", u.RequestURI(), nil, map[string]string{"Sec-Fetch-Site": "cross-site"})
+}
+
+// connected follows the callback and checks it lands on the Accounts page.
+func (ae *accountsEnv) connected(callbackURL string) {
+	ae.t.Helper()
+	r := ae.callback(callbackURL)
+	if r.status != http.StatusSeeOther || !strings.HasPrefix(r.header.Get("Location"), "/admin/accounts?msg=connected") {
+		ae.t.Fatalf("callback: %d %q %s", r.status, r.header.Get("Location"), r.body)
+	}
 }
 
 func formPost(b *browser, path string) resp {
@@ -182,7 +187,7 @@ func (ae *accountsEnv) account(email string) store.Account {
 
 func TestConnectGmailAccount(t *testing.T) {
 	ae := newAccountsEnv(t)
-	b, _ := ae.setup()
+	b := ae.open()
 
 	page := b.get("/admin/accounts")
 	wantStatus(t, "accounts page", page, http.StatusOK)
@@ -210,15 +215,9 @@ func TestConnectGmailAccount(t *testing.T) {
 		t.Errorf("consent URL state/challenge/login_hint wrong: %s", consent)
 	}
 
-	next := ae.callback(ae.google.approve(consent, "c1"))
-
-	// The finish step needs the admin session: a signed-out browser is sent
-	// to sign in, and the flow is not used up.
-	wantRedirect(t, "finish signed out", ae.browser().get(next), "/admin/login")
-
-	r := b.get(next)
+	r := ae.callback(ae.google.approve(consent, "c1"))
 	if r.status != http.StatusSeeOther || !strings.HasPrefix(r.header.Get("Location"), "/admin/accounts?msg=connected") {
-		t.Fatalf("finish: %d %q %s", r.status, r.header.Get("Location"), r.body)
+		t.Fatalf("callback: %d %q %s", r.status, r.header.Get("Location"), r.body)
 	}
 	acct := ae.account("me@example.com")
 	if acct.State != store.AccountConnected {
@@ -233,10 +232,8 @@ func TestConnectGmailAccount(t *testing.T) {
 		t.Fatalf("accounts page after connect: %s", page.body)
 	}
 
-	// The callback and finish can't be replayed.
-	wantStatus(t, "replayed finish", b.get(next), http.StatusBadRequest)
-	u2, _ := url.Parse(ae.google.approve(consent, "c1"))
-	wantStatus(t, "replayed callback", ae.browser().get(u2.RequestURI()), http.StatusBadRequest)
+	// The callback can't be replayed: the state was used up.
+	wantStatus(t, "replayed callback", ae.callback(ae.google.approve(consent, "c1")), http.StatusBadRequest)
 	if ae.google.exchanges != 1 {
 		t.Errorf("%d code exchanges, want 1", ae.google.exchanges)
 	}
@@ -256,47 +253,59 @@ func TestConnectGmailAccount(t *testing.T) {
 	}
 }
 
-func TestConnectFlowRejectsBadStateAndOtherSessions(t *testing.T) {
+func TestConnectFlowRejectsBadState(t *testing.T) {
 	ae := newAccountsEnv(t)
-	b, fa := ae.setup()
+	b := ae.open()
 
-	wantStatus(t, "unknown state", ae.browser().get("/admin/accounts/callback?state=nope&code=x"), http.StatusBadRequest)
-	wantStatus(t, "no state", ae.browser().get("/admin/accounts/callback?code=x"), http.StatusBadRequest)
+	cb := ae.admin.Origin() + "/admin/accounts/callback?"
+	wantStatus(t, "unknown state", ae.callback(cb+"state=nope&code=x"), http.StatusBadRequest)
+	wantStatus(t, "no state", ae.callback(cb+"code=x"), http.StatusBadRequest)
 
-	// A flow started by one session can't be finished by another.
-	next := ae.callback(ae.google.approve(ae.connect(b, map[string]string{}), "c2"))
-	other := ae.browser()
-	other.get("/admin/login")
-	o := other.post("/admin/login/begin", map[string]string{})
-	wantStatus(t, "second login", other.post("/admin/login/finish", fa.login(t, o.body)), http.StatusOK)
-	wantStatus(t, "finish from another session", other.get(next), http.StatusBadRequest)
-	wantStatus(t, "finish from own session", b.get(next), http.StatusSeeOther)
+	// A state from a flow this server didn't start is refused, even with a
+	// code Google really issued: an attacker can't make your MailBroker
+	// connect their account by sending you a callback link.
+	theirs, err := gmailsrc.NewAuthFlow(ae.admin.Origin() + "/admin/accounts/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := ae.google.approve(theirs.AuthCodeURL(&oauth2.Config{ClientID: "client",
+		Endpoint: oauth2.Endpoint{AuthURL: ae.google.srv.URL + "/auth"}}, ""), "attacker")
+	wantStatus(t, "state from another flow", ae.callback(forged), http.StatusBadRequest)
 
-	// Starting a flow needs the session and the CSRF token.
-	wantStatus(t, "connect signed out", ae.browser().post("/admin/accounts/connect", map[string]string{}), http.StatusUnauthorized)
-	r := b.do("POST", "/admin/accounts/connect", []byte("{}"), map[string]string{"Content-Type": "application/json"})
+	// The state is bound to its flow's PKCE verifier: a code issued for one
+	// flow can't be redeemed through another flow's state.
+	c1 := ae.connect(b, map[string]string{})
+	c2 := ae.connect(b, map[string]string{})
+	ae.google.approve(c1, "for-c1")
+	u2, _ := url.Parse(c2)
+	swapped := cb + url.Values{"state": {u2.Query().Get("state")}, "code": {"for-c1"}}.Encode()
+	wantStatus(t, "code from another flow", ae.callback(swapped), http.StatusBadGateway)
+	if accts, _ := ae.store.ListAccounts(context.Background()); len(accts) != 0 {
+		t.Fatalf("accounts created: %+v", accts)
+	}
+
+	// Starting a flow needs the admin origin and the CSRF token.
+	r := b.do("POST", "/admin/accounts/connect", []byte("{}"), map[string]string{
+		"Content-Type": "application/json", csrfHeader: b.csrf, "Origin": "http://evil.example"})
+	wantStatus(t, "connect cross-origin", r, http.StatusForbidden)
+	r = b.do("POST", "/admin/accounts/connect", []byte("{}"), map[string]string{"Content-Type": "application/json"})
 	wantStatus(t, "connect without CSRF", r, http.StatusForbidden)
 
 	// A flow expires.
-	next = ae.callback(ae.google.approve(ae.connect(b, map[string]string{}), "c3"))
+	consent := ae.connect(b, map[string]string{})
 	ae.advance(authFlowTTL + time.Minute)
-	if r := b.get(next); r.status != http.StatusBadRequest {
-		t.Fatalf("expired flow: %d", r.status)
-	}
+	wantStatus(t, "expired flow", ae.callback(ae.google.approve(consent, "c3")), http.StatusBadRequest)
 }
 
 func TestConnectDeniedAndExchangeFailure(t *testing.T) {
 	ae := newAccountsEnv(t)
-	b, _ := ae.setup()
+	b := ae.open()
 
 	consent := ae.connect(b, map[string]string{})
 	u, _ := url.Parse(consent)
-	cb := "/admin/accounts/callback?" + url.Values{"state": {u.Query().Get("state")}, "error": {"access_denied"}}.Encode()
-	r := ae.browser().get(cb)
-	wantStatus(t, "denied callback", r, http.StatusOK)
-	_, next, _ := strings.Cut(r.header.Get("Refresh"), "url=")
-	r = b.get(next)
-	wantStatus(t, "denied finish", r, http.StatusBadRequest)
+	cb := ae.admin.Origin() + "/admin/accounts/callback?"
+	r := ae.callback(cb + url.Values{"state": {u.Query().Get("state")}, "error": {"access_denied"}}.Encode())
+	wantStatus(t, "denied callback", r, http.StatusBadRequest)
 	if !strings.Contains(string(r.body), "access_denied") {
 		t.Errorf("denied page: %s", r.body)
 	}
@@ -305,9 +314,8 @@ func TestConnectDeniedAndExchangeFailure(t *testing.T) {
 	consent = ae.connect(b, map[string]string{})
 	ae.google.approve(consent, "real")
 	u, _ = url.Parse(consent)
-	next = ae.callback(ae.admin.Origin() + "/admin/accounts/callback?" +
-		url.Values{"state": {u.Query().Get("state")}, "code": {"forged"}}.Encode())
-	wantStatus(t, "forged code", b.get(next), http.StatusBadGateway)
+	r = ae.callback(cb + url.Values{"state": {u.Query().Get("state")}, "code": {"forged"}}.Encode())
+	wantStatus(t, "forged code", r, http.StatusBadGateway)
 
 	if accts, _ := ae.store.ListAccounts(context.Background()); len(accts) != 0 {
 		t.Fatalf("accounts created: %+v", accts)
@@ -316,8 +324,8 @@ func TestConnectDeniedAndExchangeFailure(t *testing.T) {
 
 func TestAccountStatesReconnectAndDisconnect(t *testing.T) {
 	ae := newAccountsEnv(t)
-	b, _ := ae.setup()
-	b.get(ae.callback(ae.google.approve(ae.connect(b, map[string]string{}), "c1")))
+	b := ae.open()
+	ae.connected(ae.google.approve(ae.connect(b, map[string]string{}), "c1"))
 	acct := ae.account("me@example.com")
 	path := "/admin/accounts/" + itoa(acct.ID)
 
@@ -358,7 +366,7 @@ func TestAccountStatesReconnectAndDisconnect(t *testing.T) {
 	if u.Query().Get("login_hint") != "me@example.com" {
 		t.Errorf("reconnect login_hint = %q", u.Query().Get("login_hint"))
 	}
-	b.get(ae.callback(ae.google.approve(consent, "c2")))
+	ae.connected(ae.google.approve(consent, "c2"))
 	accts, _ := ae.store.ListAccounts(context.Background())
 	if len(accts) != 1 || accts[0].State != store.AccountConnected || accts[0].LastError != "" {
 		t.Fatalf("after reconnect: %+v", accts)
@@ -401,14 +409,13 @@ func TestAccountStatesReconnectAndDisconnect(t *testing.T) {
 
 func TestAccountsWithoutGmailConfig(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	page := b.get("/admin/accounts")
 	wantStatus(t, "accounts page", page, http.StatusOK)
 	if !strings.Contains(string(page.body), "No Google OAuth client is configured") {
 		t.Fatalf("page: %s", page.body)
 	}
 	wantStatus(t, "connect", b.post("/admin/accounts/connect", map[string]string{}), http.StatusServiceUnavailable)
-	wantRedirect(t, "signed out", e.browser().get("/admin/accounts"), "/admin/login")
 }
 
 func TestAccountStateFor(t *testing.T) {

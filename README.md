@@ -90,18 +90,14 @@ make uninstall
 make plist          # print the plist without installing anything
 ```
 
-### Start it by hand the first time
+### Two ports
 
-The very first run prints a one-time passkey setup code to stdout. Run it yourself in a terminal so the code reaches you, and not a log file that an agent could read:
+`serve` listens on two loopback ports and prints both URLs:
 
-```sh
-make build
-./mailbroker serve      # copy the setup code, open http://localhost:8025/admin/ and register a passkey
-# Ctrl-C, then:
-make install
-```
+- the **agent port** (`port`, default 8025): MCP at `/mcp` and REST at `/api/`, for agents with a key;
+- the **admin port** (`admin_port`, default 8026): the web admin at `http://localhost:8026/admin/`, for you.
 
-Open `http://localhost:…`, not `127.0.0.1`: passkeys are bound to the `localhost` host. If the service ever starts with no passkey registered, it prints a new setup code into `~/Library/Logs/MailBroker/mailbroker.log`. Stop it (`make uninstall`), and run it by hand again.
+The admin has no login: the agent sandbox is the trust boundary (see `docs/design.md`, "Trust boundary"). Allow agents the agent port only, never the admin port, and deny them MailBroker's data folder and logs. Open the admin as `http://localhost:…`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin (a `127.0.0.1` page load is redirected there).
 
 ### Code signing
 
@@ -125,10 +121,13 @@ All optional, given as `make` variables or environment variables:
 | `PREFIX` | `~/Library/Application Support/MailBroker` | the binary goes in `$PREFIX/bin` |
 | `LOG_DIR` | `~/Library/Logs/MailBroker` | |
 | `AGENTS_DIR` | `~/Library/LaunchAgents` | |
-| `HEALTH_URL` | `http://localhost:8025/healthz` | checked after loading; `none` skips it |
+| `PORT` | (the config's `port`, 8025) | when set, the service runs `serve -port PORT` |
+| `ADMIN_PORT` | (the config's `admin_port`, 8026) | when set, the service runs `serve -admin-port ADMIN_PORT` |
+| `HEALTH_URL` | `http://localhost:${PORT:-8025}/healthz` | agent port, checked after loading; `none` skips both checks |
+| `ADMIN_HEALTH_URL` | `http://localhost:${ADMIN_PORT:-8026}/healthz` | admin port, checked after loading |
 | `SERVICE_ENV` | | extra `NAME=value` pairs for the service, space-separated |
 
-To check on the service: `launchctl print gui/$(id -u)/com.mailbroker`, `curl http://localhost:8025/healthz`, and `tail -f ~/Library/Logs/MailBroker/mailbroker.log`.
+To check on the service: `launchctl print gui/$(id -u)/com.mailbroker`, `curl http://localhost:8025/healthz` (and `:8026` for the admin), and `tail -f ~/Library/Logs/MailBroker/mailbroker.log`.
 
 ## Design notes
 

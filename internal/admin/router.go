@@ -15,23 +15,17 @@ type Router struct {
 	mux *http.ServeMux
 }
 
-// Public registers a route that needs no session (sign-in, setup, assets).
-// Most features never need it.
-func (rt *Router) Public(pattern string, h http.HandlerFunc) {
+// Page registers a GET route: a page, a static asset or the OAuth callback.
+// There is no login; the guard middleware's Host check covers every route.
+func (rt *Router) Page(pattern string, h http.HandlerFunc) {
 	rt.mux.Handle(checkPattern(pattern), h)
 }
 
-// Page registers a signed-in route. Use it for GET pages; signed-out
-// visitors are redirected to the sign-in page.
-func (rt *Router) Page(pattern string, h http.HandlerFunc) {
-	rt.mux.Handle(checkPattern(pattern), rt.a.RequireSession(h))
-}
-
-// Action registers a signed-in, state-changing route (POST, PUT, DELETE).
-// It requires the session and its CSRF token: forms include
-// {{template "csrf" .}}, fetch calls send the X-CSRF-Token header.
+// Action registers a state-changing route (POST, PUT, DELETE). It requires
+// the CSRF token: forms include {{template "csrf" .}}, fetch calls send the
+// X-CSRF-Token header. The guard middleware has already checked the origin.
 func (rt *Router) Action(pattern string, h http.HandlerFunc) {
-	rt.mux.Handle(checkPattern(pattern), rt.a.RequireSession(rt.a.RequireCSRF(h)))
+	rt.mux.Handle(checkPattern(pattern), rt.a.RequireCSRF(h))
 }
 
 func checkPattern(p string) string {
@@ -60,7 +54,7 @@ type NavItem struct {
 	Label string
 	Path  string
 	// Order sorts the bar, lowest first. Suggested: Threads 10, Groups 20,
-	// Accounts 30, Agent keys 40, Settings 50, Audit log 60, Passkeys 90.
+	// Accounts 30, Agent keys 40, Settings 50, Audit log 60.
 	Order int
 }
 
@@ -80,7 +74,7 @@ func (a *Admin) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	rt.Public("GET "+Prefix+"/static/", http.StripPrefix(Prefix+"/static/", http.FileServerFS(sub)).ServeHTTP)
+	rt.Page("GET "+Prefix+"/static/", http.StripPrefix(Prefix+"/static/", http.FileServerFS(sub)).ServeHTTP)
 	for _, fn := range routeFuncs {
 		fn(a, rt)
 	}
