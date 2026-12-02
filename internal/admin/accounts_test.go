@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -412,10 +414,59 @@ func TestAccountsWithoutGmailConfig(t *testing.T) {
 	b := e.open()
 	page := b.get("/admin/accounts")
 	wantStatus(t, "accounts page", page, http.StatusOK)
-	if !strings.Contains(string(page.body), "No Google OAuth client is configured") {
+	if !strings.Contains(string(page.body), "Set up Gmail access") {
 		t.Fatalf("page: %s", page.body)
 	}
 	wantStatus(t, "connect", b.post("/admin/accounts/connect", map[string]string{}), http.StatusServiceUnavailable)
+}
+
+// TestAccountsLoadOAuthOnDemand covers 0028: with no client file the page
+// shows the setup steps and its path; once a file appears, Connect Gmail is
+// offered without a restart; an unusable file shows its error.
+func TestAccountsLoadOAuthOnDemand(t *testing.T) {
+	ae := &accountsEnv{testEnv: newEnv(t), google: newFakeGoogle(t), secrets: secrets.NewMemory()}
+	file := filepath.Join(t.TempDir(), "credentials.json")
+	if err := ae.admin.SetGmail(GmailConfig{
+		LoadOAuth:       func() (*oauth2.Config, error) { return gmailsrc.OAuthConfig(file) },
+		CredentialsFile: file,
+		Secrets:         ae.secrets,
+		ClientOptions:   []option.ClientOption{option.WithEndpoint(ae.google.srv.URL + "/")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := ae.open()
+
+	page := string(b.get("/admin/accounts").body)
+	for _, want := range []string{"Set up Gmail access", file, "gmail.readonly", "Desktop app", "Check again"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("setup page lacks %q:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "Connect Gmail</button>") || strings.Contains(page, "couldn't use it") {
+		t.Fatalf("setup page offers Connect or shows an error:\n%s", page)
+	}
+	wantStatus(t, "connect without file", b.post("/admin/accounts/connect", map[string]string{}), http.StatusServiceUnavailable)
+
+	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page = string(b.get("/admin/accounts").body)
+	if !strings.Contains(page, "couldn't use it") {
+		t.Fatalf("bad file: page lacks the error:\n%s", page)
+	}
+
+	client := `{"installed":{"client_id":"client","client_secret":"secret","auth_uri":"` + ae.google.srv.URL + `/auth","token_uri":"` + ae.google.srv.URL + `/token","redirect_uris":["http://localhost"]}}`
+	if err := os.WriteFile(file, []byte(client), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page = string(b.get("/admin/accounts").body)
+	if !strings.Contains(page, "Connect Gmail</button>") || strings.Contains(page, "Set up Gmail access") {
+		t.Fatalf("after adding the file, page should offer Connect:\n%s", page)
+	}
+	ae.connected(ae.google.approve(ae.connect(b, map[string]string{}), "code-1"))
+	if got := ae.account(ae.google.email).State; got != store.AccountConnected {
+		t.Fatalf("account state %q", got)
+	}
 }
 
 func TestAccountStateFor(t *testing.T) {

@@ -42,6 +42,13 @@ type Config struct {
 	// to connect accounts in the admin and to refresh tokens. Nil means no
 	// client is configured: the admin then can't connect accounts.
 	OAuth *oauth2.Config
+	// LoadOAuth, used when OAuth is nil, loads the client on each use, so a
+	// credentials file added while the server runs is picked up without a
+	// restart (an error wrapping fs.ErrNotExist means no file yet).
+	LoadOAuth func() (*oauth2.Config, error)
+	// CredentialsFile is the client JSON's path, shown in the admin's setup
+	// steps.
+	CredentialsFile string
 	// GmailOptions are appended to every Gmail client's options. Tests point
 	// them at a fake Gmail server with option.WithEndpoint.
 	GmailOptions []option.ClientOption
@@ -90,9 +97,15 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.AdminPort > 0 && (cfg.AgentPort <= 0 || cfg.AgentPort == cfg.AdminPort) {
 		return nil, fmt.Errorf("app: the admin port (%d) needs a different agent port (got %d)", cfg.AdminPort, cfg.AgentPort)
 	}
-	gmailConfigured := cfg.OAuth != nil
-	if cfg.OAuth == nil {
-		cfg.OAuth = &oauth2.Config{}
+	gmailConfigured := cfg.OAuth != nil || cfg.LoadOAuth != nil
+	oauthFor := func() (*oauth2.Config, error) {
+		switch {
+		case cfg.OAuth != nil:
+			return cfg.OAuth, nil
+		case cfg.LoadOAuth != nil:
+			return cfg.LoadOAuth()
+		}
+		return nil, errors.New("no Google OAuth client is configured")
 	}
 	key, err := secrets.DatabaseKey(cfg.Secrets)
 	if err != nil {
@@ -104,7 +117,11 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	tokens := gmailsrc.SecretsTokenStore{Store: cfg.Secrets}
 	syncer := mbsync.New(st, func(ctx context.Context, acct store.Account) (gmailsrc.Client, error) {
-		return gmailsrc.NewAccountClient(ctx, cfg.OAuth, tokens, acct.Email, cfg.GmailOptions...)
+		oc, err := oauthFor()
+		if err != nil {
+			return nil, err
+		}
+		return gmailsrc.NewAccountClient(ctx, oc, tokens, acct.Email, cfg.GmailOptions...)
 	})
 	syncer.Logf = cfg.Logf
 	a := &App{
@@ -130,6 +147,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		if gmailConfigured {
 			if err := adm.SetGmail(admin.GmailConfig{
 				OAuth:           cfg.OAuth,
+				LoadOAuth:       cfg.LoadOAuth,
+				CredentialsFile: cfg.CredentialsFile,
 				Secrets:         cfg.Secrets,
 				ClientOptions:   cfg.GmailOptions,
 				OnAccountChange: a.accountChanged,

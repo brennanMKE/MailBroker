@@ -64,3 +64,6 @@ td.when { white-space: nowrap; color: var(--muted); font-variant-numeric: tabula
 .flash.err, .err { color: var(--err); }
 .flash.err { background: #b3261e1a; }
 .status { margin: 0; color: var(--muted); min-height: 1.5em; }
+
+ol.steps { padding-left: 1.4rem; margin: 0 0 1rem; line-height: 1.6; }
+ol.steps li { margin-bottom: .35rem; }

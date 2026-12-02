@@ -2,7 +2,22 @@
 {{with .Data}}
 <h1>Accounts</h1>
 <p class="sub">The Gmail accounts MailBroker reads, with read-only access. Tokens are kept in the macOS Keychain.</p>
-{{if not .Configured}}<p class="flash err">No Google OAuth client is configured on this server, so accounts can't be connected.</p>{{end}}
+{{if not .Configured}}
+{{if .CredentialsError}}<p class="flash err">MailBroker found a Google OAuth client file but couldn't use it: {{.CredentialsError}}</p>{{end}}
+<h2>Set up Gmail access</h2>
+<p class="sub">Gmail has no API keys: access goes through a Google OAuth client that you create once, in your own Google Cloud project. It's free and takes about ten minutes.</p>
+<ol class="steps">
+  <li>Open the <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud console</a> and create a project (for example "MailBroker"). No billing account is needed.</li>
+  <li>In <b>APIs &amp; Services → Library</b>, find <b>Gmail API</b> and click <b>Enable</b>.</li>
+  <li>In <b>Google Auth Platform → Branding</b>, set an app name and your email as the support email.</li>
+  <li>In <b>Audience</b>, choose <b>External</b> and add your Gmail address under <b>Test users</b>.</li>
+  <li>In <b>Data Access</b>, add the scope <code>https://www.googleapis.com/auth/gmail.readonly</code>.</li>
+  <li>In <b>Clients</b>, click <b>Create client</b>, choose <b>Desktop app</b>, and download the JSON file.</li>
+  <li>Save it as{{if .CredentialsFile}} <code>{{.CredentialsFile}}</code>{{else}} the <code>credentials_file</code> path in MailBroker's config{{end}}. No restart is needed.</li>
+</ol>
+<p class="sub">While the Google app is in <b>Testing</b>, Google ends the authorization after 7 days and you'll reconnect here. To avoid that, click <b>Publish app</b> on the Audience page; for personal use it can stay unverified. At sign-in, Google warns that the app isn't verified: choose <b>Advanced → Go to MailBroker</b>.</p>
+<form method="get" action="/admin/accounts"><button>Check again</button></form>
+{{end}}
 {{if .Accounts}}
 <table>
   <thead><tr><th>Account</th><th>State</th><th>Added</th><th></th></tr></thead>

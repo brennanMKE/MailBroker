@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"strconv"
@@ -53,6 +54,14 @@ type GmailConfig struct {
 	// RedirectURL is ignored: each flow redirects to
 	// http://localhost:<port>/admin/accounts/callback.
 	OAuth *oauth2.Config
+	// LoadOAuth, used when OAuth is nil, loads the client on demand, so a
+	// credentials file added while the server runs is picked up without a
+	// restart. It returns an error wrapping fs.ErrNotExist when there is no
+	// file yet.
+	LoadOAuth func() (*oauth2.Config, error)
+	// CredentialsFile is where the client JSON is read from; the Accounts
+	// page shows it in its setup steps.
+	CredentialsFile string
 	// Secrets holds the tokens (the Keychain in production), through
 	// gmailsrc.SecretsTokenStore.
 	Secrets secrets.Store
@@ -68,8 +77,8 @@ type GmailConfig struct {
 // SetGmail enables connecting Gmail accounts. Call it before serving.
 // Without it the Accounts page lists accounts but can't connect them.
 func (a *Admin) SetGmail(cfg GmailConfig) error {
-	if cfg.OAuth == nil || cfg.Secrets == nil {
-		return errors.New("admin: GmailConfig needs OAuth and Secrets")
+	if (cfg.OAuth == nil && cfg.LoadOAuth == nil) || cfg.Secrets == nil {
+		return errors.New("admin: GmailConfig needs OAuth (or LoadOAuth) and Secrets")
 	}
 	a.gmail = &gmailAccounts{cfg: cfg, flows: map[string]*pendingAuth{}}
 	return nil
@@ -85,6 +94,25 @@ type gmailAccounts struct {
 	cfg   GmailConfig
 	mu    sync.Mutex
 	flows map[string]*pendingAuth // by OAuth state
+}
+
+// oauth returns the OAuth client, loading it if it is configured on demand.
+func (g *gmailAccounts) oauth() (*oauth2.Config, error) {
+	if g.cfg.OAuth != nil {
+		return g.cfg.OAuth, nil
+	}
+	return g.cfg.LoadOAuth()
+}
+
+// oauthFor returns the OAuth client, or nil after rendering the Accounts page
+// with the reason it isn't available.
+func (a *Admin) oauthFor(w http.ResponseWriter, r *http.Request) *oauth2.Config {
+	oc, err := a.gmail.oauth()
+	if err != nil {
+		a.accountsError(w, r, http.StatusServiceUnavailable, "Gmail isn't set up yet: "+err.Error())
+		return nil
+	}
+	return oc
 }
 
 func (g *gmailAccounts) tokens() gmailsrc.SecretsTokenStore {
@@ -143,7 +171,11 @@ type accountRow struct {
 
 type accountsData struct {
 	Configured bool
-	Accounts   []accountRow
+	// CredentialsFile and CredentialsError explain what's missing when
+	// Configured is false.
+	CredentialsFile  string
+	CredentialsError string
+	Accounts         []accountRow
 }
 
 var stateLabels = map[store.AccountState]string{
@@ -180,7 +212,15 @@ func (a *Admin) renderAccounts(w http.ResponseWriter, r *http.Request, status in
 		http.Error(w, "database error", http.StatusInternalServerError)
 		return
 	}
-	d := accountsData{Configured: a.gmail != nil, Accounts: make([]accountRow, 0, len(accts))}
+	d := accountsData{Accounts: make([]accountRow, 0, len(accts))}
+	if a.gmail != nil {
+		d.CredentialsFile = a.gmail.cfg.CredentialsFile
+		if _, err := a.gmail.oauth(); err == nil {
+			d.Configured = true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			d.CredentialsError = err.Error()
+		}
+	}
 	for _, ac := range accts {
 		label := stateLabels[ac.State]
 		if label == "" {
@@ -214,6 +254,11 @@ func (a *Admin) accountConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	oc, err := a.gmail.oauth()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Gmail isn't set up yet: "+err.Error())
+		return
+	}
 	flow, err := gmailsrc.NewAuthFlow(a.origin + Prefix + "/accounts/callback")
 	if err != nil {
 		writeServerError(w, "start OAuth flow", err)
@@ -221,7 +266,7 @@ func (a *Admin) accountConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	a.gmail.put(&pendingAuth{flow: flow, expires: a.now().Add(authFlowTTL)}, a.now())
 	writeJSON(w, http.StatusOK, map[string]string{
-		"redirect": flow.AuthCodeURL(a.gmail.cfg.OAuth, strings.TrimSpace(req.Email)),
+		"redirect": flow.AuthCodeURL(oc, strings.TrimSpace(req.Email)),
 	})
 }
 
@@ -248,8 +293,12 @@ func (a *Admin) accountCallback(w http.ResponseWriter, r *http.Request) {
 		a.accountsError(w, r, http.StatusBadRequest, "Google didn't authorize MailBroker: "+denied)
 		return
 	}
+	oc := a.oauthFor(w, r)
+	if oc == nil {
+		return
+	}
 	g := a.gmail.cfg
-	email, err := p.flow.Finish(r.Context(), g.OAuth, q.Get("code"), a.gmail.tokens(), g.ClientOptions...)
+	email, err := p.flow.Finish(r.Context(), oc, q.Get("code"), a.gmail.tokens(), g.ClientOptions...)
 	if err != nil {
 		log.Printf("admin: finish Gmail authorization: %v", err)
 		a.accountsError(w, r, http.StatusBadGateway, "Connecting Gmail failed: "+err.Error())
@@ -305,8 +354,12 @@ func (a *Admin) accountCheck(w http.ResponseWriter, r *http.Request) {
 		a.accountsError(w, r, http.StatusConflict, "Connect the account again before checking it.")
 		return
 	}
+	oc := a.oauthFor(w, r)
+	if oc == nil {
+		return
+	}
 	g := a.gmail.cfg
-	c, err := gmailsrc.NewAccountClient(r.Context(), g.OAuth, a.gmail.tokens(), acct.Email, g.ClientOptions...)
+	c, err := gmailsrc.NewAccountClient(r.Context(), oc, a.gmail.tokens(), acct.Email, g.ClientOptions...)
 	if err == nil {
 		_, err = c.Profile(r.Context())
 	}

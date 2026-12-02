@@ -177,14 +177,14 @@ func (ls listeners) Close() {
 	}
 }
 
-// oauthConfig loads the OAuth client. A missing file is not fatal: the
-// server runs, and the Accounts page says Gmail isn't configured.
-func oauthConfig(path string) (*oauth2.Config, error) {
+// oauthLoader reads the OAuth client file on each use, so a file added or
+// replaced while the server runs takes effect without a restart. A missing
+// file is not fatal: the Accounts page shows how to create one.
+func oauthLoader(path string) func() (*oauth2.Config, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		log.Printf("no Google OAuth client at %s: Gmail accounts can't be connected until you put the Desktop-app client JSON there and restart", path)
-		return nil, nil
+		log.Printf("no Google OAuth client at %s yet: the admin's Accounts page shows how to create one", path)
 	}
-	return gmailsrc.OAuthConfig(path)
+	return func() (*oauth2.Config, error) { return gmailsrc.OAuthConfig(path) }
 }
 
 // serve runs the agent API on agentLs and the web admin on adminLs until ctx
@@ -192,21 +192,18 @@ func oauthConfig(path string) (*oauth2.Config, error) {
 func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs listeners, stdout io.Writer) error {
 	defer agentLs.Close()
 	defer adminLs.Close()
-	oc, err := oauthConfig(cfg.CredentialsFile)
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0o700); err != nil {
 		return fmt.Errorf("create database folder: %w", err)
 	}
 	a, err := app.New(ctx, app.Config{
-		Secrets:      sec,
-		DBPath:       cfg.Database,
-		OAuth:        oc,
-		SyncInterval: time.Duration(cfg.SyncInterval),
-		AgentPort:    cfg.Port,
-		AdminPort:    cfg.AdminPort,
-		Logf:         log.Printf,
+		Secrets:         sec,
+		DBPath:          cfg.Database,
+		LoadOAuth:       oauthLoader(cfg.CredentialsFile),
+		CredentialsFile: cfg.CredentialsFile,
+		SyncInterval:    time.Duration(cfg.SyncInterval),
+		AgentPort:       cfg.Port,
+		AdminPort:       cfg.AdminPort,
+		Logf:            log.Printf,
 	})
 	if err != nil {
 		return err
