@@ -15,7 +15,8 @@ func TestBuildQueryFormat(t *testing.T) {
 		{Address: "bob+boat@x.org"},
 		{Domain: "client.com"},
 	}, after)
-	want := "{from:(amy@example.com OR bob+boat@x.org OR @client.com) to:(amy@example.com OR bob+boat@x.org OR @client.com)} after:1788220800"
+	l := "amy@example.com OR bob+boat@x.org OR @client.com OR client.com"
+	want := "{from:(" + l + ") to:(" + l + ") cc:(" + l + ")} after:1788220800"
 	if got != want {
 		t.Fatalf("BuildQuery:\n got %s\nwant %s", got, want)
 	}
@@ -57,8 +58,8 @@ func TestBuildQueryEscaping(t *testing.T) {
 	}{
 		{"lowercased and trimmed", Member{Address: "  Amy@EXAMPLE.com "}, "amy@example.com"},
 		{"plus and dots stay bare", Member{Address: "a.b+c_d%e@x-y.com"}, "a.b+c_d%e@x-y.com"},
-		{"domain gets @", Member{Domain: "Client.COM"}, "@client.com"},
-		{"domain extra @ trimmed", Member{Domain: "@@client.com"}, "@client.com"},
+		{"domain gets @ and bare term", Member{Domain: "Client.COM"}, "@client.com OR client.com"},
+		{"domain extra @ trimmed", Member{Domain: "@@client.com"}, "@client.com OR client.com"},
 		{"parens and spaces quoted", Member{Address: "a) OR (b@x.com"}, `"a) or (b@x.com"`},
 		{"quotes and backslashes removed", Member{Address: `x"y\z@x.com`}, `"xyz@x.com"`},
 		{"leading minus quoted, not negation", Member{Address: "-a@x.com"}, `"-a@x.com"`},
@@ -69,7 +70,7 @@ func TestBuildQueryEscaping(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := BuildQuery([]Member{c.in}, time.Time{})
-			want := "{from:(" + c.want + ") to:(" + c.want + ")}"
+			want := "{from:(" + c.want + ") to:(" + c.want + ") cc:(" + c.want + ")}"
 			if got != want {
 				t.Fatalf("got %s\nwant %s", got, want)
 			}
@@ -82,7 +83,8 @@ func TestBuildQuerySkipsEmptyAndDuplicates(t *testing.T) {
 		{Address: "a@x.com"}, {Address: "A@X.COM"}, {Address: "  "}, {Domain: "@"},
 		{Address: `""`}, {Domain: "x.com"}, {Domain: "@X.com"}, {},
 	}, time.Time{})
-	want := "{from:(a@x.com OR @x.com) to:(a@x.com OR @x.com)}"
+	l := "a@x.com OR @x.com OR x.com"
+	want := "{from:(" + l + ") to:(" + l + ") cc:(" + l + ")}"
 	if got != want {
 		t.Fatalf("got %s\nwant %s", got, want)
 	}
@@ -122,13 +124,14 @@ func TestBuildQueriesSplitsLargeLists(t *testing.T) {
 			t.Errorf("query %d malformed: %.80s...", i, q)
 		}
 		inner := strings.TrimSuffix(strings.TrimPrefix(q, "{from:("), ")} after:1700000000")
-		from, to, ok := strings.Cut(inner, ") to:(")
-		if !ok || from != to {
-			t.Errorf("query %d: from and to lists differ", i)
+		from, rest, ok := strings.Cut(inner, ") to:(")
+		to, cc, ok2 := strings.Cut(rest, ") cc:(")
+		if !ok || !ok2 || from != to || from != cc {
+			t.Errorf("query %d: from, to and cc lists differ", i)
 		}
 		seen = append(seen, strings.Split(from, " OR ")...)
 	}
-	want := append(append([]string{}, addrs...), "@bigclient.com")
+	want := append(append([]string{}, addrs...), "@bigclient.com", "bigclient.com")
 	sort.Strings(seen)
 	sort.Strings(want)
 	if strings.Join(seen, ",") != strings.Join(want, ",") {
@@ -144,5 +147,23 @@ func TestBuildQueriesOversizedMemberGetsOwnQuery(t *testing.T) {
 	}
 	if !strings.Contains(qs[1], huge) || strings.Contains(qs[1], " OR ") {
 		t.Fatalf("oversized member should be alone in its query")
+	}
+}
+
+// Gmail's to: may not cover Cc, so the query searches cc: too: mail where
+// a member is only on Cc is still found.
+func TestBuildQueryIncludesCc(t *testing.T) {
+	q := BuildQuery([]Member{{Address: "a@x.com"}}, time.Time{})
+	if !strings.Contains(q, " cc:(a@x.com)") {
+		t.Fatalf("query %q has no cc: clause", q)
+	}
+}
+
+// from:@d.com may not match x@mail.d.com, so a domain also adds the bare
+// "d.com" term. Real-Gmail behaviour is unverified; matching is local anyway.
+func TestBuildQueryDomainAddsBareTerm(t *testing.T) {
+	q := BuildQuery([]Member{{Domain: "@d.com"}}, time.Time{})
+	if !strings.Contains(q, "from:(@d.com OR d.com)") {
+		t.Fatalf("query %q lacks the bare domain term", q)
 	}
 }

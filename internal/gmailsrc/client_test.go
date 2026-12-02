@@ -355,3 +355,67 @@ func TestScopeIsReadonly(t *testing.T) {
 		t.Fatal("metadata scope cannot search or read bodies")
 	}
 }
+
+func TestSearchThreadsPaginates(t *testing.T) {
+	const q = "{from:(a@x.com) to:(a@x.com) cc:(a@x.com)}"
+	pages := map[string]string{
+		"":   `{"threads":[{"id":"t1"},{"id":"t2"}],"nextPageToken":"p2"}`,
+		"p2": `{"threads":[{"id":"t3"}]}`,
+	}
+	srv := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gmail/v1/users/me/threads" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("q"); got != q {
+			t.Errorf("q = %q, want %q", got, q)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, pages[r.URL.Query().Get("pageToken")])
+	})
+	ids, err := testClient(t, srv).SearchThreads(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"t1", "t2", "t3"}; !slices.Equal(ids, want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+}
+
+func TestGetThreadMetadataRequestsHeaders(t *testing.T) {
+	srv := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gmail/v1/users/me/threads/t1" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("format"); got != "metadata" {
+			t.Errorf("format = %q, want metadata", got)
+		}
+		if got := r.URL.Query()["metadataHeaders"]; !slices.Equal(got, ThreadHeaders) {
+			t.Errorf("metadataHeaders = %v, want %v", got, ThreadHeaders)
+		}
+		writeJSON(w, map[string]any{"id": "t1", "messages": []map[string]any{
+			{"id": "m1", "threadId": "t1", "labelIds": []string{"SENT"}, "internalDate": "1700000000000",
+				"payload": map[string]any{"headers": []map[string]string{{"name": "From", "value": "me@x.com"}}}},
+		}})
+	})
+	th, err := testClient(t, srv).GetThreadMetadata(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.Id != "t1" || len(th.Messages) != 1 || th.Messages[0].InternalDate != 1700000000000 ||
+		th.Messages[0].Payload.Headers[0].Value != "me@x.com" {
+		t.Fatalf("unexpected thread %+v", th)
+	}
+}
+
+func TestIsNotFound(t *testing.T) {
+	srv := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+		gmailError(w, http.StatusNotFound, "notFound")
+	})
+	_, err := testClient(t, srv).GetFull(context.Background(), "gone")
+	if !IsNotFound(err) {
+		t.Fatalf("IsNotFound(%v) = false", err)
+	}
+	if IsNotFound(errors.New("other")) {
+		t.Fatal("plain error reported as not found")
+	}
+}
