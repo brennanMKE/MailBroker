@@ -274,6 +274,8 @@ func StoreMessage(accountID, threadID int64, m *gmail.Message) store.Message {
 		Subject:         header(m, "Subject"),
 		Date:            header(m, "Date"),
 		MessageIDHeader: header(m, "Message-ID"),
+		InReplyTo:       header(m, "In-Reply-To"),
+		References:      header(m, "References"),
 		ListUnsubscribe: header(m, "List-Unsubscribe"),
 		AutoSubmitted:   header(m, "Auto-Submitted"),
 		Labels:          append([]string(nil), m.LabelIds...),
