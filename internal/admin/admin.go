@@ -62,6 +62,7 @@ type Config struct {
 // Admin is the web admin handler. It is safe for concurrent use.
 type Admin struct {
 	store      *store.Store
+	groupSync  GroupSync // set by SetGroupSync (groups.go)
 	origin     string
 	ttl        time.Duration
 	now        func() time.Time

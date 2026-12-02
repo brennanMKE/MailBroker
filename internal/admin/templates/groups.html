@@ -1,0 +1,65 @@
+{{define "content"}}
+{{if eq .Data.Mode "edit"}}{{template "group-edit" .}}
+{{else if eq .Data.Mode "delete"}}{{template "group-delete" .}}
+{{else}}{{template "group-list" .}}{{end}}
+{{end}}
+
+{{define "group-list"}}
+<h1>Groups</h1>
+<p class="sub">A group is a set of senders, by address or by domain (a domain also covers its subdomains). MailBroker stores only mail that involves a group member, and agents see only the groups their key allows.</p>
+<p><a href="/admin/groups/new">New group</a></p>
+{{if .Data.Groups}}
+<table>
+  <thead><tr><th>Name</th><th>Members</th><th>Since</th><th>Deadline</th><th>Threads</th></tr></thead>
+  <tbody>
+  {{range .Data.Groups}}
+    <tr data-group="{{.ID}}">
+      <td><a href="/admin/groups/{{.ID}}">{{.Name}}</a></td>
+      <td><span class="chips">{{range .Members}}<span>{{.}}</span>{{else}}none{{end}}</span></td>
+      <td class="when">{{.StartDate}}</td>
+      <td>{{.Deadline}} business {{if eq .Deadline 1}}day{{else}}days{{end}}</td>
+      <td>{{.Threads}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="sub">No groups yet.</p>
+{{end}}
+{{end}}
+
+{{define "group-edit"}}
+{{with .Data.Form}}<h1>{{if .ID}}{{.Name}}{{else}}New group{{end}}</h1>{{end}}
+<p class="sub"><a href="/admin/groups">All groups</a></p>
+{{if .Data.Errors}}<ul class="flash err">{{range .Data.Errors}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Data.Pending}}<p class="flash" data-pending>{{.Data.Pending}} saved {{if eq .Data.Pending 1}}change is{{else}}changes are{{end}} waiting to be applied to stored mail.</p>{{end}}
+<form method="post" action="/admin/groups{{with .Data.Form.ID}}/{{.}}{{end}}" class="stack">
+  {{template "csrf" .}}
+  {{with .Data.Form}}
+  <label>Name <input name="name" required maxlength="80" placeholder="e.g. Boat Project" value="{{.Name}}"></label>
+  <label>Members, one per line: an address (ann@boat.com) or a whole domain (boat.com)
+    <textarea name="members" rows="10" spellcheck="false" autocomplete="off">{{.Members}}</textarea></label>
+  <label>Start date: mail from this date on is synced <input type="date" name="start_date" required value="{{.StartDate}}"></label>
+  <label>Deadline: business days to reply before a thread is overdue <input type="number" name="deadline" required min="0" max="260" value="{{.Deadline}}"></label>
+  <button>{{if .ID}}Save group{{else}}Create group{{end}}</button>
+  {{end}}
+</form>
+{{with .Data.Form.ID}}<p><a href="/admin/groups/{{.}}/delete">Delete this group…</a></p>{{end}}
+{{end}}
+
+{{define "group-delete"}}
+{{with .Data.Group}}
+<h1>Delete “{{.Name}}”?</h1>
+<p class="sub"><a href="/admin/groups/{{.ID}}">Back to the group</a></p>
+{{end}}
+<section class="card">
+  <p>This removes the group, its members and its thread status, and takes it out of every agent key's scope.</p>
+  <p data-purge>{{.Data.Purge}} {{if eq .Data.Purge 1}}thread is{{else}}threads are{{end}} in no other group and will be deleted from MailBroker with {{if eq .Data.Purge 1}}its{{else}}their{{end}} messages. Your Gmail is not changed.</p>
+  {{if .Data.Shared}}<p class="sub">{{.Data.Shared}} other {{if eq .Data.Shared 1}}thread stays{{else}}threads stay{{end}}, because {{if eq .Data.Shared 1}}it is{{else}}they are{{end}} in other groups too.</p>{{end}}
+  <form method="post" action="/admin/groups/{{.Data.Group.ID}}/delete">
+    {{template "csrf" .}}
+    <input type="hidden" name="confirm" value="delete">
+    <button>Delete group</button>
+  </form>
+</section>
+{{end}}
