@@ -3,3 +3,4 @@ config.json
 credentials.json
 token.json
 .DS_Store
+.claude/worktrees/
