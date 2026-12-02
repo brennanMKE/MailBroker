@@ -104,24 +104,6 @@ func (f *threadFixture) status(thread, group int64) store.ThreadStatus {
 	return ts
 }
 
-// postForm sends a form-encoded POST with the browser's CSRF token.
-func (b *browser) postForm(path string, form url.Values) resp {
-	b.e.t.Helper()
-	form = cloneValues(form)
-	if form.Get(csrfField) == "" && b.csrf != "" {
-		form.Set(csrfField, b.csrf)
-	}
-	return b.do("POST", path, []byte(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
-}
-
-func cloneValues(v url.Values) url.Values {
-	out := url.Values{}
-	for k, vs := range v {
-		out[k] = append([]string(nil), vs...)
-	}
-	return out
-}
-
 func wantBody(t *testing.T, what string, r resp, want ...string) {
 	t.Helper()
 	for _, w := range want {
