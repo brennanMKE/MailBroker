@@ -460,7 +460,7 @@ func TestAccountsLoadOAuthOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	page = string(b.get("/admin/accounts").body)
-	if !strings.Contains(page, "Connect Gmail</button>") || strings.Contains(page, "Set up Gmail access") {
+	if !strings.Contains(page, "Connect Gmail</button>") || strings.Contains(page, "<button>Check again</button>") || !strings.Contains(page, `<details class="setup">`) {
 		t.Fatalf("after adding the file, page should offer Connect:\n%s", page)
 	}
 	ae.connected(ae.google.approve(ae.connect(b, map[string]string{}), "code-1"))

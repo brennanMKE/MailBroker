@@ -89,3 +89,5 @@ details.setup { border-top: 1px solid var(--line); padding: .5rem 0; }
 details.setup summary { cursor: pointer; font-weight: 600; }
 details.setup h4 { margin: .8rem 0 .2rem; }
 details.setup textarea, textarea[data-prompt] { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+details.setup { margin-top: 2rem; }
+details.setup summary { cursor: pointer; color: var(--muted); }

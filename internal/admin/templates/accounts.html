@@ -4,31 +4,7 @@
 <p class="sub">The Gmail accounts MailBroker reads, with read-only access. Tokens are kept in the macOS Keychain.</p>
 {{if not .Configured}}
 {{if .CredentialsError}}<p class="flash err">MailBroker found a Google OAuth client file but couldn't use it: {{.CredentialsError}}</p>{{end}}
-<h2>Set up Gmail access</h2>
-<p class="sub">MailBroker needs a Google OAuth client file, made once in your own Google Cloud project. It's free. Each link below opens the right page of the Google Cloud console in a new tab: <b>at the top of each page, check that your project is selected</b>.</p>
-<ol class="steps">
-  <li><b>Project.</b> <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Create a new project</a> named "MailBroker" (no billing needed). Use a dedicated project rather than one made for another app: Google's sign-in screen shows the project's app name, and access you remove from one app in your Google Account would also be removed from the other. After creating it, select it at the top of each page below.</li>
-  <li><b>Gmail API.</b> Open the <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener">Gmail API page</a>. If it says <b>Enable</b>, click it. If it says <b>Manage</b> or <b>API Enabled</b>, it's already on: skip this step.</li>
-  <li><b>Consent screen.</b> Open the <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform overview</a>.
-    <ul>
-      <li>If it shows <b>Get started</b>, click it. Enter an app name (e.g. "MailBroker") and your email, choose <b>External</b> as the audience, enter your email again as the contact, agree, and click <b>Create</b>.</li>
-      <li>If it shows an overview with metrics, a consent screen already exists: go on to the next step.</li>
-    </ul>
-    (In older menus this is <b>APIs &amp; Services → OAuth consent screen</b>.)</li>
-  <li><b>Test user.</b> Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a>. If <b>Publishing status</b> is <b>Testing</b>, click <b>Add users</b> under <b>Test users</b>, add the Gmail address you'll connect, and save. If it's already listed, or the status is <b>In production</b>, skip this.</li>
-  <li><b>Read-only scope.</b> Open <a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener">Data Access</a>, click <b>Add or remove scopes</b>, type <code>gmail.readonly</code> in the filter, tick <code>.../auth/gmail.readonly</code>, click <b>Update</b>, then <b>Save</b>. If it's already listed, skip this.</li>
-  <li><b>Desktop client.</b> Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Clients</a>.
-    <ul>
-      <li>If a client of type <b>Desktop</b> is listed, you can reuse it: click its download icon (or open it and click <b>Download JSON</b>).</li>
-      <li>Otherwise click <b>Create client</b>, choose <b>Desktop app</b> as the application type, give it any name, click <b>Create</b>, then <b>Download JSON</b> in the dialog. A <b>Web application</b> client won't work.</li>
-    </ul>
-    (In older menus this is <b>APIs &amp; Services → Credentials</b>.)</li>
-  <li><b>Save the file.</b> Move the downloaded file (named like <code>client_secret_….json</code>) to{{if .CredentialsFile}} <code>{{.CredentialsFile}}</code>{{else}} the <code>credentials_file</code> path in MailBroker's config{{end}}. In Terminal:
-    {{if .CredentialsFile}}<pre>mv ~/Downloads/client_secret_*.json "{{.CredentialsFile}}"</pre>{{end}}
-    Then click <b>Check again</b> below. No restart is needed.</li>
-</ol>
-<p class="sub"><b>When you connect:</b> Google warns "Google hasn't verified this app". That's expected for your own client: click <b>Continue</b> (or <b>Advanced → Go to MailBroker</b>), then allow read-only access.<br>
-<b>Weekly reconnect:</b> while the app's publishing status is <b>Testing</b>, Google ends the authorization after 7 days and this page will ask you to reconnect. To avoid that, click <b>Publish app</b> on the <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a> page. It can stay unverified for personal use.</p>
+{{template "gmailSetup" .}}
 <form method="get" action="/admin/accounts"><button>Check again</button></form>
 {{end}}
 {{if .Accounts}}
@@ -78,6 +54,41 @@
   <button>Connect Gmail</button>
   <span class="status" data-status role="status"></span>
 </form>
+{{if .Configured}}
+<details class="setup">
+  <summary>Google setup steps (to change the Google Cloud project or OAuth client)</summary>
+  {{template "gmailSetup" .}}
+  <p class="sub">After replacing the file, connect again. Accounts connected with the old client need <b>Reconnect</b>.</p>
+</details>
 {{end}}
 {{end}}
+{{end}}
+{{end}}
+
+{{define "gmailSetup"}}
+<h2>Set up Gmail access</h2>
+<p class="sub">MailBroker needs a Google OAuth client file, made once in your own Google Cloud project. It's free. Each link below opens the right page of the Google Cloud console in a new tab: <b>at the top of each page, check that your project is selected</b>.</p>
+<ol class="steps">
+  <li><b>Project.</b> <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Create a new project</a> named "MailBroker" (no billing needed). Use a dedicated project rather than one made for another app: Google's sign-in screen shows the project's app name, and access you remove from one app in your Google Account would also be removed from the other. After creating it, select it at the top of each page below.</li>
+  <li><b>Gmail API.</b> Open the <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener">Gmail API page</a>. If it says <b>Enable</b>, click it. If it says <b>Manage</b> or <b>API Enabled</b>, it's already on: skip this step.</li>
+  <li><b>Consent screen.</b> Open the <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform overview</a>.
+    <ul>
+      <li>If it shows <b>Get started</b>, click it. Enter an app name (e.g. "MailBroker") and your email, choose <b>External</b> as the audience, enter your email again as the contact, agree, and click <b>Create</b>.</li>
+      <li>If it shows an overview with metrics, a consent screen already exists: go on to the next step.</li>
+    </ul>
+    (In older menus this is <b>APIs &amp; Services → OAuth consent screen</b>.)</li>
+  <li><b>Test user.</b> Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a>. If <b>Publishing status</b> is <b>Testing</b>, click <b>Add users</b> under <b>Test users</b>, add the Gmail address you'll connect, and save. If it's already listed, or the status is <b>In production</b>, skip this.</li>
+  <li><b>Read-only scope.</b> Open <a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener">Data Access</a>, click <b>Add or remove scopes</b>, type <code>gmail.readonly</code> in the filter, tick <code>.../auth/gmail.readonly</code>, click <b>Update</b>, then <b>Save</b>. If it's already listed, skip this.</li>
+  <li><b>Desktop client.</b> Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Clients</a>.
+    <ul>
+      <li>If a client of type <b>Desktop</b> is listed, you can reuse it: click its download icon (or open it and click <b>Download JSON</b>).</li>
+      <li>Otherwise click <b>Create client</b>, choose <b>Desktop app</b> as the application type, give it any name, click <b>Create</b>, then <b>Download JSON</b> in the dialog. A <b>Web application</b> client won't work.</li>
+    </ul>
+    (In older menus this is <b>APIs &amp; Services → Credentials</b>.)</li>
+  <li><b>Save the file.</b> Move the downloaded file (named like <code>client_secret_….json</code>) to{{if .CredentialsFile}} <code>{{.CredentialsFile}}</code>{{else}} the <code>credentials_file</code> path in MailBroker's config{{end}}. In Terminal:
+    {{if .CredentialsFile}}<pre>mv ~/Downloads/client_secret_*.json "{{.CredentialsFile}}"</pre>{{end}}
+    {{if .Configured}}Then click <b>Connect Gmail</b> above.{{else}}Then click <b>Check again</b> below.{{end}} No restart is needed.</li>
+</ol>
+<p class="sub"><b>When you connect:</b> Google warns "Google hasn't verified this app". That's expected for your own client: click <b>Continue</b> (or <b>Advanced → Go to MailBroker</b>), then allow read-only access.<br>
+<b>Weekly reconnect:</b> while the app's publishing status is <b>Testing</b>, Google ends the authorization after 7 days and this page will ask you to reconnect. To avoid that, click <b>Publish app</b> on the <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a> page. It can stay unverified for personal use.</p>
 {{end}}
