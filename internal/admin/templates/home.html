@@ -1,0 +1,7 @@
+{{define "content"}}
+<h1>MailBroker</h1>
+<p class="sub">You're signed in. Choose a section above.</p>
+<ul class="tiles">
+  {{range .Nav}}<li><a href="{{.Path}}">{{.Label}}</a></li>{{end}}
+</ul>
+{{end}}

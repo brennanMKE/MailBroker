@@ -1,0 +1,33 @@
+{{define "layout" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .CSRF}}<meta name="csrf-token" content="{{.CSRF}}">{{end}}
+<title>{{.Title}}</title>
+<link rel="icon" type="image/png" href="/admin/static/favicon.png">
+<link rel="apple-touch-icon" href="/admin/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/admin/static/admin.css">
+<script src="/admin/static/admin.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/admin/"><img src="/admin/static/favicon.png" alt="" width="24" height="24">MailBroker</a>
+  {{if .SignedIn}}
+  <nav>
+    {{range .Nav}}<a href="{{.Path}}"{{if eq .Path $.Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+  </nav>
+  <form method="post" action="/admin/logout" class="signout">
+    {{template "csrf" .}}
+    <button class="link">Sign out</button>
+  </form>
+  {{end}}
+</header>
+<main>
+{{template "flash" .}}
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{- end}}

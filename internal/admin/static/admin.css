@@ -1,0 +1,67 @@
+/* MailBroker admin. Palette from assets/icon.png. */
+:root {
+  color-scheme: light dark;
+  --teal: #0E2A33;
+  --ivory: #F5EEE1;
+  --amber: #F5A524;
+  --sage: #7FA89B;
+  --bg: var(--ivory);
+  --fg: var(--teal);
+  --muted: #4f6a66;
+  --line: #0e2a3326;
+  --card: #fffaf1;
+  --err: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--teal);
+    --fg: var(--ivory);
+    --muted: var(--sage);
+    --line: #f5eee126;
+    --card: #133641;
+    --err: #ff8a80;
+  }
+}
+* { box-sizing: border-box; }
+body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
+a { color: inherit; }
+main { max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
+.sub { color: var(--muted); margin: 0 0 1.5rem; }
+
+header.top { display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; padding: .6rem max(1rem, calc((100% - 920px) / 2 + 1rem)); background: var(--teal); color: var(--ivory); }
+header.top .brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; text-decoration: none; }
+header.top .brand img { border-radius: 5px; }
+header.top nav { display: flex; gap: .25rem; flex-wrap: wrap; flex: 1; }
+header.top nav a { text-decoration: none; padding: .2rem .6rem; border-radius: 999px; color: var(--ivory); opacity: .85; }
+header.top nav a:hover { opacity: 1; background: #f5eee11a; }
+header.top nav a.active { opacity: 1; background: var(--sage); color: var(--teal); }
+header.top .signout { margin: 0 0 0 auto; }
+
+form { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+form.stack { flex-direction: column; align-items: stretch; }
+form.stack label { display: flex; flex-direction: column; gap: .25rem; }
+input, select, textarea, button { font: inherit; padding: .3rem .5rem; }
+input, select, textarea { border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--amber); outline-offset: 1px; }
+button { background: var(--amber); color: var(--teal); font-weight: 600; border: 0; border-radius: 6px; padding: .35rem .9rem; cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+button.link { background: none; color: var(--ivory); font-weight: 400; padding: .2rem .4rem; text-decoration: underline; }
+button.secondary { background: none; color: var(--fg); border: 1px solid var(--sage); }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .45rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; font-size: .85rem; color: var(--muted); }
+td.when { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.5rem; }
+.card.narrow { max-width: 440px; margin: 3rem auto; }
+.chips span { display: inline-block; border: 1px solid var(--sage); border-radius: 999px; padding: 0 .6rem; margin: 0 .3rem .3rem 0; font-size: .85rem; }
+.tiles { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: .75rem; }
+.tiles a { display: block; padding: 1rem; border: 1px solid var(--line); border-left: 4px solid var(--sage); border-radius: 8px; background: var(--card); text-decoration: none; font-weight: 600; }
+.tiles a:hover { border-left-color: var(--amber); }
+.flash { padding: .5rem .75rem; border-radius: 6px; background: #7fa89b33; }
+.flash.err, .err { color: var(--err); }
+.flash.err { background: #b3261e1a; }
+.status { margin: 0; color: var(--muted); min-height: 1.5em; }
