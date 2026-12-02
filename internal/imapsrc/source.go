@@ -40,11 +40,23 @@ import (
 // a new message links two stored threads, TakeMerges reports the merge.
 //
 // The cursor is an opaque string holding each mailbox's UIDVALIDITY,
-// UIDNEXT and HIGHESTMODSEQ. Changes reports the mail at or above the
-// stored UIDNEXT as Added. A changed UIDVALIDITY, or a different set of
-// mailboxes, returns mailsrc.ErrCursorExpired, so sync backfills again.
-// Changes never reports Deleted or Changed: expunges and flag changes are
-// not tracked yet.
+// UIDNEXT, HIGHESTMODSEQ, message count and when its stored mail was last
+// checked. Changes reports the mail at or above the stored UIDNEXT as
+// Added. A changed UIDVALIDITY, or a different set of mailboxes, returns
+// mailsrc.ErrCursorExpired, so sync backfills again.
+//
+// Changes also follows the stored mail (issue 0042). Every fetched message
+// carries its Locations (mailbox, UIDVALIDITY, UID), which sync stores and
+// hands back through SourceConfig.Known. With CONDSTORE, a mailbox whose
+// HIGHESTMODSEQ grew gets UID FETCH <stored UIDs> (UID FLAGS)
+// (CHANGEDSINCE <old modseq>). A mailbox whose message count is lower than
+// the new mail explains (something was expunged), or that wasn't checked
+// for RecheckEvery, gets the same fetch without CHANGEDSINCE: a stored UID
+// missing from the reply was expunged. (go-imap v2 can't parse QRESYNC's
+// VANISHED, so that is not used.) A message whose flags or copies changed
+// is reported in Changed; one with no copy left in any mailbox read is
+// reported in Deleted. A copy deleted from Sent while the message is still
+// in All Mail only changes its Locations.
 //
 // Each Profile, Search and Changes call connects, works and logs out, so
 // no connection outlives a sync pass. Throttling and dropped connections
@@ -57,10 +69,13 @@ type Source struct {
 	dial    func(context.Context, Config) (*Client, error)
 	backoff []time.Duration
 
-	mu     sync.Mutex
-	msgs   map[string]*mailsrc.Message // fetched this pass, by message ID
-	native map[string]string           // message ID -> X-GM-THRID
-	merges []mailsrc.ThreadMerge
+	now func() time.Time
+
+	mu      sync.Mutex
+	msgs    map[string]*mailsrc.Message // fetched this pass, by message ID
+	partial map[string]bool             // msgs only known by their flags (Changed)
+	native  map[string]string           // message ID -> X-GM-THRID
+	merges  []mailsrc.ThreadMerge
 }
 
 // SourceConfig configures a Source.
@@ -75,8 +90,14 @@ type SourceConfig struct {
 	// a participant two threads share.
 	Aliases []string
 	// Known returns the account's stored messages, so new mail joins the
-	// threads they are stored under. Nil means none are stored.
+	// threads they are stored under, and flag changes and expunges can be
+	// mapped back to them. Nil means none are stored.
 	Known func(ctx context.Context) ([]KnownMessage, error)
+	// RecheckEvery is how often Changes fetches the flags of every stored
+	// copy in a mailbox even when nothing hints at a change. It is the only
+	// way to see flag changes on a server without CONDSTORE. 0 means 30
+	// minutes; a negative value means every call.
+	RecheckEvery time.Duration
 }
 
 // KnownMessage is a stored message as threading needs it.
@@ -88,7 +109,14 @@ type KnownMessage struct {
 	Subject                          string
 	From, To, Cc                     string
 	Date                             time.Time
+	// The stored flags and copies (issue 0042).
+	FromMe, Draft bool
+	Labels        []string
+	Locations     []mailsrc.Location
 }
+
+// defaultRecheck is SourceConfig.RecheckEvery's default.
+const defaultRecheck = 30 * time.Minute
 
 // defaultBackoff is the wait before each retry of a throttled or dropped
 // connection.
@@ -100,7 +128,9 @@ func NewSource(cfg SourceConfig) *Source {
 		cfg:     cfg,
 		dial:    Dial,
 		backoff: defaultBackoff,
+		now:     time.Now,
 		msgs:    map[string]*mailsrc.Message{},
+		partial: map[string]bool{},
 		native:  map[string]string{},
 	}
 }
@@ -145,7 +175,7 @@ func (s *Source) Profile(ctx context.Context) (mailsrc.Profile, error) {
 				return err
 			}
 			cur.Boxes = append(cur.Boxes, cursorBox{Name: b.name, UIDValidity: st.UIDValidity,
-				UIDNext: st.UIDNext, HighestModSeq: st.HighestModSeq})
+				UIDNext: st.UIDNext, HighestModSeq: st.HighestModSeq, Messages: st.Messages, Checked: s.now().Unix()})
 		}
 		return nil
 	})
@@ -212,10 +242,13 @@ func (s *Source) Search(ctx context.Context, q mailsrc.Query) ([]mailsrc.Ref, er
 	if err != nil {
 		return nil, err
 	}
-	ids := s.add(found)
-	if err := s.assign(ctx); err != nil {
+	known, err := s.known(ctx)
+	if err != nil {
 		return nil, err
 	}
+	ids := s.add(found)
+	s.keepLocations(known, nil)
+	s.assign(known)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var refs []mailsrc.Ref
@@ -230,8 +263,9 @@ func (s *Source) Search(ctx context.Context, q mailsrc.Query) ([]mailsrc.Ref, er
 }
 
 // Thread returns the messages of a thread fetched by this Source's Search
-// or Changes calls, oldest first, without Text or Attachments. Stored
-// messages that weren't fetched again are not included.
+// or Changes calls, oldest first, without Text or Attachments, plus the
+// stored messages Changes reported as Changed (with their stored headers
+// and new flags). Other stored messages are not included.
 func (s *Source) Thread(_ context.Context, threadID string) ([]mailsrc.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,6 +277,7 @@ func (s *Source) Thread(_ context.Context, threadID string) ([]mailsrc.Message, 
 		c := *m
 		c.Text, c.Attachments = "", nil
 		c.Labels = slices.Clone(m.Labels)
+		c.Locations = slices.Clone(m.Locations)
 		out = append(out, c)
 	}
 	if len(out) == 0 {
@@ -263,12 +298,13 @@ func (s *Source) Message(_ context.Context, id string) (mailsrc.Message, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.msgs[id]
-	if !ok {
+	if !ok || s.partial[id] {
 		return mailsrc.Message{}, fmt.Errorf("%w: message %s was not fetched in this pass", mailsrc.ErrNotFound, id)
 	}
 	c := *m
 	c.Labels = slices.Clone(m.Labels)
 	c.Attachments = slices.Clone(m.Attachments)
+	c.Locations = slices.Clone(m.Locations)
 	return c, nil
 }
 
@@ -278,17 +314,40 @@ var errBoxesChanged = errors.New("imapsrc: the mailboxes changed since the curso
 
 // Changes fetches the mail that arrived in each mailbox since the cursor:
 // every UID at or above the stored UIDNEXT, group mail or not, like the
-// Gmail history. It returns mailsrc.ErrCursorExpired when a mailbox's
+// Gmail history. It also reports the stored messages whose flags or copies
+// changed (Changed) and those gone from every mailbox read (Deleted); see
+// the Source doc. It returns mailsrc.ErrCursorExpired when a mailbox's
 // UIDVALIDITY changed or the set of mailboxes did.
 func (s *Source) Changes(ctx context.Context, cursorStr string) (mailsrc.Changes, error) {
 	cur, err := decodeCursor(cursorStr)
 	if err != nil {
 		return mailsrc.Changes{}, fmt.Errorf("%w: %v", mailsrc.ErrCursorExpired, err)
 	}
+	known, err := s.known(ctx)
+	if err != nil {
+		return mailsrc.Changes{}, err
+	}
+	// The stored copies in each mailbox, by UID.
+	storedIn := map[string]map[uint32]bool{}
+	for _, k := range known {
+		for _, l := range k.Locations {
+			if storedIn[l.Mailbox] == nil {
+				storedIn[l.Mailbox] = map[uint32]bool{}
+			}
+			storedIn[l.Mailbox][l.UID] = true
+		}
+	}
+	now := s.now()
+	recheck := s.cfg.RecheckEvery
+	if recheck == 0 {
+		recheck = defaultRecheck
+	}
+
 	var found []fetched
 	var next cursor
+	var copies copyState
 	err = s.withClient(ctx, func(c *Client) error {
-		found, next = nil, cursor{V: cursorVersion}
+		found, next, copies = nil, cursor{V: cursorVersion}, newCopyState()
 		boxes, err := c.Mailboxes(ctx)
 		if err != nil {
 			return err
@@ -310,11 +369,14 @@ func (s *Source) Changes(ctx context.Context, cursorStr string) (mailsrc.Changes
 				return fmt.Errorf("%w: UIDVALIDITY of %s changed from %d to %d",
 					mailsrc.ErrCursorExpired, b.name, prev.UIDValidity, st.UIDValidity)
 			}
+			copies.validity[b.name] = st.UIDValidity
+			copies.sent[b.name] = b.sent
 			nb := cursorBox{Name: b.name, UIDValidity: st.UIDValidity,
-				UIDNext: max(st.UIDNext, prev.UIDNext), HighestModSeq: st.HighestModSeq}
+				UIDNext: max(st.UIDNext, prev.UIDNext), HighestModSeq: st.HighestModSeq,
+				Messages: st.Messages, Checked: prev.Checked}
+			var uids []uint32
 			if st.UIDNext == 0 || st.UIDNext > prev.UIDNext {
-				uids, err := c.uidsFrom(ctx, prev.UIDNext)
-				if err != nil {
+				if uids, err = c.uidsFrom(ctx, prev.UIDNext); err != nil {
 					return err
 				}
 				for _, u := range uids {
@@ -326,7 +388,59 @@ func (s *Source) Changes(ctx context.Context, cursorStr string) (mailsrc.Changes
 				}
 				found = append(found, msgs...)
 			}
+
+			// The stored copies: flag changes and expunges (issue 0042).
+			var stored []uint32
+			for u := range storedIn[b.name] {
+				if u < prev.UIDNext {
+					stored = append(stored, u)
+				}
+			}
+			if len(stored) > 0 {
+				condstore := prev.HighestModSeq > 0 && st.HighestModSeq > 0
+				expunged := uint64(st.Messages) != uint64(prev.Messages)+uint64(len(uids))
+				due := recheck < 0 || now.Sub(time.Unix(prev.Checked, 0)) >= recheck
+				switch {
+				case expunged || due || (condstore && st.HighestModSeq < prev.HighestModSeq):
+					flags, err := c.flagsOf(ctx, stored, 0)
+					if err != nil {
+						return err
+					}
+					copies.record(b.name, st.UIDValidity, stored, flags, true)
+					nb.Checked = now.Unix()
+				case condstore && st.HighestModSeq > prev.HighestModSeq:
+					flags, err := c.flagsOf(ctx, stored, prev.HighestModSeq)
+					if err != nil {
+						return err
+					}
+					copies.record(b.name, st.UIDValidity, stored, flags, false)
+				}
+			}
 			next.Boxes = append(next.Boxes, nb)
+		}
+
+		// A changed message's other copies weren't necessarily fetched
+		// (CHANGEDSINCE reports only the copies that changed, and a count
+		// check covers one mailbox): fetch their flags too, so the
+		// message's flags and copies are complete.
+		need := copies.missing(known)
+		for _, b := range rb {
+			uids := need[b.name]
+			if len(uids) == 0 {
+				continue
+			}
+			st, err := c.Examine(ctx, b.name)
+			if err != nil {
+				return err
+			}
+			if st.UIDValidity != copies.validity[b.name] {
+				return fmt.Errorf("%w: UIDVALIDITY of %s changed during the pass", mailsrc.ErrCursorExpired, b.name)
+			}
+			flags, err := c.flagsOf(ctx, uids, 0)
+			if err != nil {
+				return err
+			}
+			copies.record(b.name, st.UIDValidity, uids, flags, true)
 		}
 		return nil
 	})
@@ -337,10 +451,186 @@ func (s *Source) Changes(ctx context.Context, cursorStr string) (mailsrc.Changes
 		return mailsrc.Changes{}, err
 	}
 	ids := s.add(found)
-	if err := s.assign(ctx); err != nil {
-		return mailsrc.Changes{}, err
+	s.keepLocations(known, &copies)
+	changed, deleted := s.storedChanges(known, &copies)
+	s.assign(known)
+	return mailsrc.Changes{Added: ids, Changed: changed, Deleted: deleted, Cursor: next.encode()}, nil
+}
+
+// known returns the stored messages from SourceConfig.Known.
+func (s *Source) known(ctx context.Context) ([]KnownMessage, error) {
+	if s.cfg.Known == nil {
+		return nil, nil
 	}
-	return mailsrc.Changes{Added: ids, Cursor: next.encode()}, nil
+	known, err := s.cfg.Known(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("imapsrc: stored messages: %w", err)
+	}
+	return known, nil
+}
+
+// copyState is what one Changes call learned about the stored copies.
+type copyState struct {
+	validity map[string]uint32             // mailbox -> its UIDVALIDITY now
+	sent     map[string]bool               // mailbox -> is Sent
+	flags    map[mailsrc.Location][]string // copies seen, with their flags
+	gone     map[mailsrc.Location]bool     // copies expunged
+}
+
+func newCopyState() copyState {
+	return copyState{validity: map[string]uint32{}, sent: map[string]bool{},
+		flags: map[mailsrc.Location][]string{}, gone: map[mailsrc.Location]bool{}}
+}
+
+// record notes the flags fetched for uids. When complete (no
+// CHANGEDSINCE), a UID missing from flags was expunged.
+func (cs *copyState) record(box string, validity uint32, uids []uint32, flags map[uint32][]string, complete bool) {
+	for _, u := range uids {
+		l := mailsrc.Location{Mailbox: box, UIDValidity: validity, UID: u}
+		if f, ok := flags[u]; ok {
+			cs.flags[l] = f
+		} else if complete {
+			cs.gone[l] = true
+		}
+	}
+}
+
+// current reports whether l is in a mailbox read, under its current
+// UIDVALIDITY. Other stored locations are stale and ignored.
+func (cs *copyState) current(l mailsrc.Location) bool {
+	v, ok := cs.validity[l.Mailbox]
+	return ok && v == l.UIDValidity
+}
+
+// touched reports whether anything was learned about a copy of k.
+func (cs *copyState) touched(k KnownMessage) bool {
+	for _, l := range k.Locations {
+		if _, ok := cs.flags[l]; ok || cs.gone[l] {
+			return true
+		}
+	}
+	return false
+}
+
+// missing returns, per mailbox, the copies of touched messages whose state
+// is still unknown.
+func (cs *copyState) missing(known []KnownMessage) map[string][]uint32 {
+	out := map[string][]uint32{}
+	for _, k := range known {
+		if !cs.touched(k) {
+			continue
+		}
+		for _, l := range k.Locations {
+			if _, ok := cs.flags[l]; ok || cs.gone[l] || !cs.current(l) {
+				continue
+			}
+			out[l.Mailbox] = append(out[l.Mailbox], l.UID)
+		}
+	}
+	return out
+}
+
+// keepLocations adds to each fetched message that is already stored its
+// stored copies that are current and not known to be gone (cs may be nil),
+// since a pass fetches only the copies that are new or matched a search.
+func (s *Source) keepLocations(known []KnownMessage, cs *copyState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range known {
+		m, ok := s.msgs[k.ID]
+		if !ok || s.partial[k.ID] {
+			continue
+		}
+		for _, l := range k.Locations {
+			if cs != nil && (cs.gone[l] || !cs.current(l)) {
+				continue
+			}
+			if !slices.Contains(m.Locations, l) {
+				m.Locations = append(m.Locations, l)
+			}
+		}
+	}
+}
+
+// storedChanges turns what Changes learned about the stored copies into
+// the Changed and Deleted IDs. A message fetched in this pass is reported
+// as Added instead. A message is Deleted only when every current copy of
+// it is gone. Otherwise, when its flags or copies differ from the stored
+// ones, it is kept for Thread (stored headers, new flags) and Changed.
+func (s *Source) storedChanges(known []KnownMessage, cs *copyState) (changed, deleted []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	for _, k := range known {
+		if seen[k.ID] || !cs.touched(k) {
+			continue
+		}
+		seen[k.ID] = true
+		if _, fetched := s.msgs[k.ID]; fetched {
+			continue
+		}
+		var keep []mailsrc.Location
+		var labels []string
+		draft, fromMe, anyFlags := true, k.FromMe, false
+		for _, l := range k.Locations {
+			if !cs.current(l) || cs.gone[l] {
+				continue
+			}
+			keep = append(keep, l)
+			f, ok := cs.flags[l]
+			if !ok {
+				continue
+			}
+			anyFlags = true
+			fromMe = fromMe || cs.sent[l.Mailbox]
+			hasDraft := false
+			for _, fl := range f {
+				if strings.EqualFold(fl, `\Draft`) {
+					hasDraft = true
+				}
+				if !slices.Contains(labels, fl) {
+					labels = append(labels, fl)
+				}
+			}
+			draft = draft && hasDraft
+		}
+		if len(keep) == 0 {
+			deleted = append(deleted, k.ID)
+			continue
+		}
+		if !anyFlags {
+			labels, draft = slices.Clone(k.Labels), k.Draft
+		}
+		slices.Sort(labels)
+		if fromMe == k.FromMe && draft == k.Draft && sameSet(labels, k.Labels) && sameSet(keep, k.Locations) {
+			continue
+		}
+		s.msgs[k.ID] = &mailsrc.Message{
+			ID: k.ID, ThreadID: k.ThreadID, Date: k.Date,
+			FromMe: fromMe, Draft: draft, Labels: labels, Locations: keep,
+			From: k.From, To: k.To, Cc: k.Cc, Subject: k.Subject,
+			MessageID: k.MessageID, InReplyTo: k.InReplyTo, References: k.References,
+		}
+		s.partial[k.ID] = true
+		changed = append(changed, k.ID)
+	}
+	return changed, deleted
+}
+
+// sameSet reports whether a and b hold the same values, ignoring order and
+// repeats.
+func sameSet[T comparable](a, b []T) bool {
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	for _, x := range b {
+		if !slices.Contains(a, x) {
+			return false
+		}
+	}
+	return true
 }
 
 // TakeMerges returns the stored threads that new mail linked together since
@@ -414,7 +704,7 @@ func (s *Source) add(found []fetched) []string {
 	seen := map[string]bool{}
 	for _, f := range found {
 		id := f.msg.ID
-		if old, ok := s.msgs[id]; ok {
+		if old, ok := s.msgs[id]; ok && !s.partial[id] {
 			old.FromMe = old.FromMe || f.msg.FromMe
 			old.Draft = old.Draft && f.msg.Draft
 			for _, l := range f.msg.Labels {
@@ -422,7 +712,13 @@ func (s *Source) add(found []fetched) []string {
 					old.Labels = append(old.Labels, l)
 				}
 			}
+			for _, l := range f.msg.Locations {
+				if !slices.Contains(old.Locations, l) {
+					old.Locations = append(old.Locations, l)
+				}
+			}
 		} else {
+			delete(s.partial, id)
 			m := f.msg
 			s.msgs[id] = &m
 		}
@@ -443,14 +739,7 @@ func (s *Source) add(found []fetched) []string {
 // with stored messages from several threads takes the one with the earliest
 // message (or the one named like the group) and records merges for the
 // rest.
-func (s *Source) assign(ctx context.Context) error {
-	var known []KnownMessage
-	if s.cfg.Known != nil {
-		var err error
-		if known, err = s.cfg.Known(ctx); err != nil {
-			return fmt.Errorf("imapsrc: stored messages for threading: %w", err)
-		}
-	}
+func (s *Source) assign(known []KnownMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -524,7 +813,6 @@ func (s *Source) assign(ctx context.Context) error {
 			m.ThreadID = g
 		}
 	}
-	return nil
 }
 
 // participants splits address headers into addresses for threading.
@@ -593,6 +881,7 @@ func toSourceMessage(m Message, b box, validity uint32) fetched {
 		}
 		out.Labels = append(out.Labels, f)
 	}
+	out.Locations = []mailsrc.Location{{Mailbox: b.name, UIDValidity: validity, UID: m.UID}}
 	if ids := model.ParseMessageIDs(out.MessageID); len(ids) > 0 {
 		out.ID = "mid:" + ids[0]
 	} else {
@@ -658,10 +947,19 @@ type cursorBox struct {
 	UIDValidity   uint32 `json:"uidvalidity"`
 	UIDNext       uint32 `json:"uidnext"`
 	HighestModSeq uint64 `json:"highestmodseq,omitempty"`
+	// Messages is the mailbox's message count (EXISTS): a lower count than
+	// the new mail explains means something was expunged.
+	Messages uint32 `json:"messages"`
+	// Checked is when (Unix seconds) the stored copies in the mailbox were
+	// last compared with the server.
+	Checked int64 `json:"checked,omitempty"`
 }
 
+// cursorVersion 2 added Messages and Checked (issue 0042). A version 1
+// cursor is expired, so sync backfills once and stores every message's
+// Locations.
 const (
-	cursorVersion = 1
+	cursorVersion = 2
 	cursorPrefix  = "imap:"
 )
 

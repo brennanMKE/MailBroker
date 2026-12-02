@@ -4,8 +4,10 @@
 // It is read-only by construction, because an app password itself is not
 // limited (see issue #0036). The only commands it sends are CAPABILITY,
 // STARTTLS, AUTHENTICATE or LOGIN, LIST, EXAMINE (never SELECT), UID SEARCH,
-// UID FETCH with BODY.PEEK[] (never BODY[], so \Seen is never set) and
-// LOGOUT. No method reaches a command that changes the mailbox.
+// UID FETCH with BODY.PEEK[] (never BODY[], so \Seen is never set), UID
+// FETCH of FLAGS only (with CONDSTORE's CHANGEDSINCE modifier when the
+// server offers it) and LOGOUT. No method reaches a command that changes
+// the mailbox.
 //
 // The package never logs, and never puts the password in an error.
 package imapsrc

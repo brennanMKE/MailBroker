@@ -186,6 +186,19 @@ type Message struct {
 	// Attachments are metadata only; content is never fetched. Set only by
 	// Source.Message.
 	Attachments []Attachment
+
+	// Locations are the copies of the message an IMAP source found (e.g.
+	// one in All Mail and one in Sent). Sync stores them with the message,
+	// and the source uses them to map a later flag change or expunge back
+	// to it. Nil for sources without them (the Gmail API).
+	Locations []Location
+}
+
+// Location is one copy of a message on an IMAP server.
+type Location struct {
+	Mailbox     string
+	UIDValidity uint32
+	UID         uint32
 }
 
 // Attachment is an attachment's metadata.
@@ -200,11 +213,12 @@ type Attachment struct {
 type Changes struct {
 	// Added are new messages, including ones you sent.
 	Added []string
-	// Deleted are messages removed from the mailbox.
+	// Deleted are messages removed from the mailbox. For IMAP: gone from
+	// every mailbox the source reads, not only from one of them.
 	Deleted []string
 	// Changed are messages whose flags or labels changed (e.g. a draft
 	// that was sent, or a message moved to Trash). Sync refreshes FromMe,
-	// Draft and Labels for the stored ones.
+	// Draft, Labels and Locations for the stored ones.
 	Changed []string
 	// Cursor is the position to pass to the next Changes call.
 	Cursor string

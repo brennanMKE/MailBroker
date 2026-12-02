@@ -27,11 +27,21 @@ type syncEnv struct {
 	group store.Group
 	sy    *mbsync.Syncer
 	cfg   Config
+
+	// For the Sources the syncer builds (issue 0042).
+	recheck time.Duration
+	now     time.Time // zero means time.Now
 }
 
 // newSyncEnv is an IMAP account (INBOX and Sent) with a "Boat" group of
 // amy@client.com and the domain client.org since 2026-11-01.
 func newSyncEnv(t *testing.T) *syncEnv {
+	t.Helper()
+	return newSyncEnvOn(t, sourceServer(t, false, false, nil))
+}
+
+// newSyncEnvOn is newSyncEnv against a given server.
+func newSyncEnvOn(t *testing.T, ts *testServer) *syncEnv {
 	t.Helper()
 	ctx := context.Background()
 	key := make([]byte, store.KeySize)
@@ -46,7 +56,6 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	if err := st.SetTimeZone(ctx, "UTC"); err != nil {
 		t.Fatal(err)
 	}
-	ts := sourceServer(t, false, false, nil)
 	acct, err := st.CreateIMAPAccount(ctx, testUser, store.IMAPSettings{
 		Host: ts.host, Port: ts.port, Username: testUser, TLS: store.IMAPTLSImplicit})
 	if err != nil {
@@ -67,6 +76,10 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	e.sy = mbsync.New(st, func(_ context.Context, a store.Account) (mailsrc.Source, error) {
 		s := NewSource(SourceConfig{IMAP: e.cfg, Address: a.Email, Known: storedKnown(st, a.ID)})
 		s.backoff = []time.Duration{time.Millisecond}
+		s.cfg.RecheckEvery = e.recheck
+		if !e.now.IsZero() {
+			s.now = func() time.Time { return e.now }
+		}
 		return s, nil
 	})
 	e.sy.Logf = t.Logf
@@ -87,7 +100,12 @@ func storedKnown(st *store.Store, accountID int64) func(context.Context) ([]Know
 		for _, r := range rows {
 			out = append(out, KnownMessage{ID: r.SourceID, ThreadID: r.ThreadSourceID, MessageID: r.MessageID,
 				InReplyTo: r.InReplyTo, References: r.References, Subject: r.Subject,
-				From: r.From, To: r.To, Cc: r.Cc, Date: r.InternalDate})
+				From: r.From, To: r.To, Cc: r.Cc, Date: r.InternalDate,
+				FromMe: r.FromMe, Draft: r.Draft, Labels: r.Labels})
+			for _, l := range r.Locations {
+				out[len(out)-1].Locations = append(out[len(out)-1].Locations,
+					mailsrc.Location{Mailbox: l.Mailbox, UIDValidity: l.UIDValidity, UID: l.UID})
+			}
 		}
 		return out, nil
 	}

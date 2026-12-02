@@ -56,6 +56,33 @@ type Message struct {
 	InternalDate time.Time
 	BodyText     string
 	Attachments  []Attachment
+	// Locations are where an IMAP source found the message (issue 0042).
+	// UpsertMessage replaces the stored ones when Locations is not nil and
+	// keeps them when it is nil. Reads don't fill it; see
+	// ThreadingMessages.
+	Locations []MessageLocation
+}
+
+// MessageLocation is one copy of a message on an IMAP server: its mailbox,
+// the mailbox's UIDVALIDITY and the copy's UID.
+type MessageLocation struct {
+	Mailbox     string
+	UIDValidity uint32
+	UID         uint32
+}
+
+// setLocations replaces a message's locations.
+func setLocations(ctx context.Context, tx *sql.Tx, messageID int64, locs []MessageLocation) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM message_locations WHERE message_id = ?`, messageID); err != nil {
+		return err
+	}
+	for _, l := range locs {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO message_locations(message_id, mailbox, uidvalidity, uid)
+			VALUES (?, ?, ?, ?)`, messageID, l.Mailbox, l.UIDValidity, l.UID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HasLabel reports whether the message carries the provider label or flag.
@@ -163,6 +190,11 @@ func (s *Store) UpsertMessage(ctx context.Context, m Message) (int64, error) {
 				return err
 			}
 		}
+		if m.Locations != nil {
+			if err := setLocations(ctx, tx, id, m.Locations); err != nil {
+				return err
+			}
+		}
 		return refreshThread(ctx, tx, m.ThreadID)
 	})
 	if err != nil {
@@ -188,17 +220,34 @@ type MessageFlags struct {
 	FromMe bool
 	Draft  bool
 	Labels []string
+	// Locations, when not nil, replace the message's IMAP locations (a
+	// copy was deleted or a new one appeared). Nil keeps them.
+	Locations []MessageLocation
 }
 
-// UpdateMessageFlags replaces a message's from_me, draft and labels.
+// UpdateMessageFlags replaces a message's from_me, draft and labels, and
+// its locations when f.Locations is not nil.
 func (s *Store) UpdateMessageFlags(ctx context.Context, accountID int64, sourceID string, f MessageFlags) error {
 	b, err := json.Marshal(nonNil(f.Labels))
 	if err != nil {
 		return err
 	}
-	return execOne(ctx, s.db,
-		`UPDATE messages SET from_me = ?, draft = ?, labels = ? WHERE account_id = ? AND source_id = ?`,
-		f.FromMe, f.Draft, string(b), accountID, sourceID)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := execOne(ctx, tx,
+			`UPDATE messages SET from_me = ?, draft = ?, labels = ? WHERE account_id = ? AND source_id = ?`,
+			f.FromMe, f.Draft, string(b), accountID, sourceID); err != nil {
+			return err
+		}
+		if f.Locations == nil {
+			return nil
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE account_id = ? AND source_id = ?`,
+			accountID, sourceID).Scan(&id); err != nil {
+			return notFound(err)
+		}
+		return setLocations(ctx, tx, id, f.Locations)
+	})
 }
 
 // DeleteMessage removes a message by account and source ID, and refreshes its

@@ -4,6 +4,13 @@ package imapsrc
 // loopback listener, behind a TLS-terminating proxy that records every
 // command the client sends and can pretend to be Gmail (X-GM-EXT-1 and
 // CONDSTORE). Nothing here talks to a real provider.
+//
+// The CONDSTORE emulation is partial: EXAMINE reports HIGHESTMODSEQ from
+// testServer.modseq (a test bumps it to say "something changed"), and the
+// proxy removes a UID FETCH's (CHANGEDSINCE n) modifier before
+// imapmemserver sees it, so the reply lists every requested UID rather than
+// only the changed ones. Source compares the flags with the stored ones, so
+// it reports the same changes either way.
 
 import (
 	"bufio"
@@ -19,10 +26,12 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +71,8 @@ type testServer struct {
 
 	mu   sync.Mutex
 	cmds []string // full client command lines, in order
+
+	modseq atomic.Uint64 // HIGHESTMODSEQ the Gmail proxy reports
 }
 
 // listSession serves LIST from a fixed table, so tests control SPECIAL-USE
@@ -124,6 +135,7 @@ func newTestServer(t *testing.T, o serverOpts) *testServer {
 	t.Cleanup(func() { srv.Close() })
 
 	ts := &testServer{t: t, backend: ln.Addr().String(), user: user, pool: pool}
+	ts.modseq.Store(42)
 	if o.starttls {
 		ts.addr = ts.backend
 	} else {
@@ -229,7 +241,7 @@ func (ts *testServer) serveProxy(client net.Conn, o serverOpts) {
 				delete(examineTags, tag)
 				tmu.Unlock()
 				if ex && strings.HasPrefix(s, tag+" OK") {
-					s = "* OK [HIGHESTMODSEQ 42] Highest\r\n" + s
+					s = fmt.Sprintf("* OK [HIGHESTMODSEQ %d] Highest\r\n", ts.modseq.Load()) + s
 				}
 				out = []byte(s)
 			}
@@ -276,12 +288,59 @@ func (ts *testServer) serveProxy(client net.Conn, o serverOpts) {
 			tmu.Unlock()
 			seg = []byte(strings.Replace(line, " (CONDSTORE)", "", 1) + "\r\n")
 		}
+		if o.gmail && name == "UID FETCH" && changedSince.MatchString(line) {
+			seg = []byte(changedSince.ReplaceAllString(line, "") + "\r\n")
+		}
 		if n, lit := literalSize(seg); lit {
 			backend.Write(seg)
 			io.CopyN(backend, br, n)
 			continue
 		}
 		backend.Write(seg)
+	}
+}
+
+// changedSince is CONDSTORE's FETCH modifier, which imapmemserver lacks.
+var changedSince = regexp.MustCompile(` \(CHANGEDSINCE \d+\)`)
+
+// setFlags replaces a message's flags, and expunge removes messages, as
+// another mail client would: over a separate, unrecorded connection.
+func (ts *testServer) setFlags(box string, uid uint32, flags ...imap.Flag) {
+	ts.t.Helper()
+	ts.backendDo(box, func(c *imapclient.Client) error {
+		return c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{Op: imap.StoreFlagsSet, Silent: true, Flags: flags}, nil).Close()
+	})
+}
+
+func (ts *testServer) expunge(box string, uids ...uint32) {
+	ts.t.Helper()
+	ts.backendDo(box, func(c *imapclient.Client) error {
+		set := imap.UIDSet{}
+		for _, u := range uids {
+			set.AddNum(imap.UID(u))
+		}
+		if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+			return err
+		}
+		return c.UIDExpunge(set).Close()
+	})
+}
+
+func (ts *testServer) backendDo(box string, fn func(*imapclient.Client) error) {
+	ts.t.Helper()
+	c, err := imapclient.DialInsecure(ts.backend, nil)
+	if err != nil {
+		ts.t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Login(testUser, testPass).Wait(); err != nil {
+		ts.t.Fatal(err)
+	}
+	if _, err := c.Select(box, nil).Wait(); err != nil {
+		ts.t.Fatal(err)
+	}
+	if err := fn(c); err != nil {
+		ts.t.Fatal(err)
 	}
 }
 

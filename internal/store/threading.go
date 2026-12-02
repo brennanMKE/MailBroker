@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -20,15 +21,23 @@ type ThreadingMessage struct {
 	Subject        string
 	From, To, Cc   string
 	InternalDate   time.Time
+
+	// The stored flags and the IMAP locations (issue 0042), so the IMAP
+	// source can map a flag change or an expunge back to the message and
+	// tell whether anything changed.
+	FromMe, Draft bool
+	Labels        []string
+	Locations     []MessageLocation
 }
 
 // ThreadingMessages returns every stored message of the account with its
-// threading headers, oldest first. The IMAP source threads new mail against
-// them (issue 0033).
+// threading headers, flags and IMAP locations, oldest first. The IMAP
+// source threads new mail against them (issue 0033) and detects flag
+// changes and expunges with them (issue 0042).
 func (s *Store) ThreadingMessages(ctx context.Context, accountID int64) ([]ThreadingMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.source_id, t.source_id, m.message_id_header, m.in_reply_to, m.references_header,
-			m.subject, m.from_header, m.to_header, m.cc_header, m.internal_date
+		SELECT m.id, m.source_id, t.source_id, m.message_id_header, m.in_reply_to, m.references_header,
+			m.subject, m.from_header, m.to_header, m.cc_header, m.internal_date, m.from_me, m.draft, m.labels
 		FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE m.account_id = ?
 		ORDER BY m.internal_date, m.id`, accountID)
@@ -37,17 +46,47 @@ func (s *Store) ThreadingMessages(ctx context.Context, accountID int64) ([]Threa
 	}
 	defer rows.Close()
 	var out []ThreadingMessage
+	index := map[int64]int{} // message row ID -> index in out
 	for rows.Next() {
 		var m ThreadingMessage
-		var at int64
-		if err := rows.Scan(&m.SourceID, &m.ThreadSourceID, &m.MessageID, &m.InReplyTo, &m.References,
-			&m.Subject, &m.From, &m.To, &m.Cc, &at); err != nil {
+		var id, at int64
+		var labels string
+		if err := rows.Scan(&id, &m.SourceID, &m.ThreadSourceID, &m.MessageID, &m.InReplyTo, &m.References,
+			&m.Subject, &m.From, &m.To, &m.Cc, &at, &m.FromMe, &m.Draft, &labels); err != nil {
 			return nil, err
 		}
+		if err := json.Unmarshal([]byte(labels), &m.Labels); err != nil {
+			return nil, fmt.Errorf("store: message %d labels: %w", id, err)
+		}
 		m.InternalDate = fromMillis(at)
+		index[id] = len(out)
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	locs, err := s.db.QueryContext(ctx, `
+		SELECT l.message_id, l.mailbox, l.uidvalidity, l.uid
+		FROM message_locations l JOIN messages m ON m.id = l.message_id
+		WHERE m.account_id = ?
+		ORDER BY l.message_id, l.mailbox, l.uidvalidity, l.uid`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("store: message locations: %w", err)
+	}
+	defer locs.Close()
+	for locs.Next() {
+		var id int64
+		var l MessageLocation
+		if err := locs.Scan(&id, &l.Mailbox, &l.UIDValidity, &l.UID); err != nil {
+			return nil, err
+		}
+		if i, ok := index[id]; ok {
+			out[i].Locations = append(out[i].Locations, l)
+		}
+	}
+	return out, locs.Err()
 }
 
 // MergeThreads moves the account's thread fromSourceID into intoSourceID:
