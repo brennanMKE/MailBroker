@@ -3,11 +3,13 @@
 // query that store with group-scoped keys over MCP and REST.
 //
 //	mailbroker serve     run MCP (/mcp) and REST (/api/) on the agent port and the web admin (/admin/) on the admin port
-//	mailbroker mcp       serve MCP over stdio as the agent key in $MAILBROKER_KEY
+//	mailbroker mcp       MCP over stdio, forwarded to the running server's agent port as the key in $MAILBROKER_KEY
 //	mailbroker version   print the version
 //
-// serve and mcp read an optional JSON config file (see Config), chosen with
+// serve reads an optional JSON config file (see Config), chosen with
 // -config, $MAILBROKER_CONFIG, or ~/Library/Application Support/MailBroker/config.json.
+// mcp reads only the agent port: -port, then $MAILBROKER_PORT, then the
+// config file's port, then 8025.
 package main
 
 import (
@@ -29,11 +31,13 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/app"
 	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mcpproxy"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
-	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
 // version is the release version; override with -ldflags "-X main.version=…".
@@ -44,13 +48,14 @@ const usage = `usage: mailbroker [-config path] <command>
 commands:
   serve     run MCP (/mcp) and REST (/api/) on http://localhost:<port> (default 8025)
             and the web admin on http://localhost:<admin_port>/admin/ (default 8026)
-  mcp       serve MCP over stdin/stdout as the agent key in $MAILBROKER_KEY
+  mcp       MCP over stdin/stdout for agents: forwards to the running server's
+            agent port (http://localhost:<port>/mcp) as the key in $MAILBROKER_KEY
   version   print the version
 
 flags:
   -config path       the config file
-  -port N            the agent port (overrides the config's port)
-  -admin-port N      the admin port (overrides the config's admin_port)
+  -port N            the agent port (overrides $MAILBROKER_PORT and the config's port)
+  -admin-port N      the admin port (overrides the config's admin_port; serve only)
 
 The config file is optional; see the README for its settings. Agent sandboxes
 may allow the agent port but must not allow the admin port: the admin has no
@@ -108,7 +113,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "version":
 		fmt.Fprintln(stdout, "mailbroker", version)
 		return nil
-	case "serve", "mcp":
+	case "mcp":
+		if *adminPortFlag != 0 {
+			return usageError{"-admin-port does not apply to mcp: it connects to the agent port"}
+		}
+		return runMCP(ctx, *cfgFlag, *portFlag, nil)
+	case "serve":
 	default:
 		return usageError{fmt.Sprintf("unknown command %q", cmd)}
 	}
@@ -122,13 +132,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if err := cfg.overridePorts(*portFlag, *adminPortFlag); err != nil {
 		return usageError{err.Error()}
-	}
-	if cmd == "mcp" {
-		token, err := agentapi.KeyFromEnv()
-		if err != nil {
-			return err
-		}
-		return runMCP(ctx, cfg, keychain(), token)
 	}
 	agentLn, err := listen(cfg.Port)
 	if err != nil {
@@ -239,25 +242,19 @@ func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs
 	return errors.Join(servers[0].Shutdown(shutdown), servers[1].Shutdown(shutdown))
 }
 
-// runMCP serves MCP over stdio. It opens the same database as serve, which
-// may be running: the store uses WAL, a busy timeout and immediate
-// transactions, so both processes can read and write it. It never creates
-// the database or its key; run serve first.
-func runMCP(ctx context.Context, cfg *Config, sec secrets.Store, token string) error {
-	if _, err := os.Stat(cfg.Database); err != nil {
-		return fmt.Errorf("no MailBroker database at %s: run `mailbroker serve` first (%w)", cfg.Database, err)
-	}
-	key, err := sec.Get(secrets.DatabaseKeyName)
-	if errors.Is(err, secrets.ErrNotFound) {
-		return errors.New("no database key in the Keychain: run `mailbroker serve` first")
-	}
+// runMCP runs the stdio MCP client: it forwards stdin/stdout (or stdio, in
+// tests) to the server's agent port as the key in $MAILBROKER_KEY. It reads
+// only the key and the agent port, and never opens the database, the
+// Keychain or the rest of the config, so an agent sandbox can run it while
+// denying MailBroker's data folder.
+func runMCP(ctx context.Context, cfgFlag string, portFlag int, stdio mcp.Transport) error {
+	key, err := mcpproxy.KeyFromEnv()
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.Database, key)
+	port, err := agentPort(cfgFlag, portFlag)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
-	return agentapi.RunStdio(ctx, st, token)
+	return mcpproxy.Run(ctx, mcpproxy.Config{Endpoint: mcpproxy.Endpoint(port), Key: key, Stdio: stdio})
 }

@@ -105,8 +105,8 @@ func TestUnknownKeyRejected(t *testing.T) {
 	if resp, err := srv.Client().Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("Basic scheme: %v %v, want 401", resp.StatusCode, err)
 	}
-	if _, err := NewKeyServer(context.Background(), e.St, "mb_nope"); !errors.Is(err, ErrUnknownKey) {
-		t.Errorf("NewKeyServer(unknown) = %v, want ErrUnknownKey", err)
+	if _, err := newKeyServer(context.Background(), e.St, "mb_nope"); !errors.Is(err, ErrUnknownKey) {
+		t.Errorf("newKeyServer(unknown) = %v, want ErrUnknownKey", err)
 	}
 	log := e.auditLog(t)
 	if len(log) == 0 || log[0].Outcome != "denied: unknown agent key" || log[0].KeyID != nil {
@@ -123,8 +123,8 @@ func TestRevokedKeyRejected(t *testing.T) {
 	if code, _ := rest(t, srv, http.MethodPost, "/mcp", tokRevoked, map[string]any{}); code != http.StatusUnauthorized {
 		t.Errorf("/mcp with revoked key: %d, want 401", code)
 	}
-	if _, err := NewKeyServer(context.Background(), e.St, tokRevoked); !errors.Is(err, ErrRevokedKey) {
-		t.Errorf("NewKeyServer(revoked) = %v, want ErrRevokedKey", err)
+	if _, err := newKeyServer(context.Background(), e.St, tokRevoked); !errors.Is(err, ErrRevokedKey) {
+		t.Errorf("newKeyServer(revoked) = %v, want ErrRevokedKey", err)
 	}
 	log := e.auditLog(t)
 	if len(log) == 0 || log[0].KeyID == nil || *log[0].KeyID != e.KeyIDs[tokRevoked] ||
@@ -348,22 +348,13 @@ func TestRESTDecoding(t *testing.T) {
 	}
 }
 
-func TestEmptyHandlerAndKeyFromEnv(t *testing.T) {
+func TestEmptyHandler(t *testing.T) {
 	e := newTestEnv(t)
 	// With no tool groups, /mcp still initializes a session.
 	srv := e.httpServer(t)
 	cs, _ := httpSession(t, srv, tokBoat)
 	if cs.InitializeResult().ServerInfo.Name != "mailbroker" {
 		t.Errorf("server info = %+v", cs.InitializeResult().ServerInfo)
-	}
-
-	t.Setenv(EnvKey, "")
-	if _, err := KeyFromEnv(); err == nil || !strings.Contains(err.Error(), EnvKey) {
-		t.Errorf("KeyFromEnv unset = %v", err)
-	}
-	t.Setenv(EnvKey, " "+tokBoat+"\n")
-	if k, err := KeyFromEnv(); err != nil || k != tokBoat {
-		t.Errorf("KeyFromEnv = %q, %v", k, err)
 	}
 }
 

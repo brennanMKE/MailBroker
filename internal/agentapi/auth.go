@@ -16,9 +16,6 @@ import (
 // TokenPrefix starts every agent key.
 const TokenPrefix = "mb_"
 
-// EnvKey is the environment variable stdio MCP mode reads the agent key from.
-const EnvKey = "MAILBROKER_KEY"
-
 var (
 	// ErrUnknownKey means the token is missing, malformed or not in the store.
 	ErrUnknownKey = errors.New("unknown agent key")

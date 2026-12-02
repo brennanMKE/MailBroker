@@ -1,5 +1,5 @@
 // Package agentapi is MailBroker's agent-facing API: MCP (streamable HTTP at
-// /mcp, and stdio) and REST (/api/...). Every call is authenticated with a
+// /mcp, which stdio `mailbroker mcp` forwards to) and REST (/api/...). Every call is authenticated with a
 // per-agent key (Authorization: Bearer mb_…), which is hashed and looked up in
 // the store, and every query is limited to that key's groups. A group outside
 // a key's scope, and anything reachable only through it, looks as if it
@@ -25,7 +25,7 @@ import (
 // Version is reported as the MCP server version.
 const Version = "0.1.0"
 
-// Option configures Handler and the stdio server.
+// Option configures Handler.
 type Option func(*config)
 
 type config struct {
