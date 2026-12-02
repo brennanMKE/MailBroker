@@ -2,114 +2,98 @@
 
 ![MailBroker: mail sorted into groups, with the threads that need a reply raised and tagged](docs/images/readme-hero.png)
 
-A localhost gateway that lets AI agents ask one question of your Gmail: **"Did I get mail from these senders?"** It reports sender, subject, time, unread state and a Gmail link, only for addresses and domains you list. It can't read message bodies, send, delete or change anything.
+MailBroker keeps your AI agents (Claude Code, Codex, OpenCode or any MCP client) on top of email from **groups** of people you define, such as everyone on a client project, without giving them your Gmail account.
 
-One server, three surfaces:
+It's a localhost server for macOS. It syncs the mail from your groups out of Gmail into an encrypted local store, works out which threads need your reply and how overdue they are, and lets agents query that store with keys scoped to particular groups. Only the server talks to Gmail. Agents never see the Gmail token, any mail outside their groups, or a way to send.
 
-| Surface | Where | For |
+The full design is in [docs/design.md](docs/design.md). Connecting each agent is covered in [docs/agents.md](docs/agents.md).
+
+## What agents can do
+
+Every agent call uses an agent key. A key is scoped to some groups, and an agent can't tell that other groups exist.
+
+| Tool | REST | Purpose |
 |---|---|---|
-| MCP (streamable HTTP) | `http://127.0.0.1:8025/mcp` | agents that connect over HTTP |
-| MCP (stdio) | `mailbroker mcp` | agents that launch the server themselves |
-| REST | `GET /api/senders`, `GET /api/messages?since=24h&unread=true&sender=x.com` | scripts |
-| Web | `http://127.0.0.1:8025/` | you |
+| `list_groups` | `GET /api/groups` | The groups this key can see, with their deadline and counts by status |
+| `list_threads` | `GET /api/threads` | Thread summaries: subject, participants, last message, status, `due_at`, overdue |
+| `get_thread` | `GET /api/threads/{thread_id}` | Messages with headers and trimmed plain text |
+| `search` | `GET /api/search` | Full-text search over stored subjects and bodies |
+| `overdue` | `GET /api/overdue` | Threads that need your reply, most overdue first |
+| `mark_no_reply_needed` | `POST /api/threads/{thread_id}/no-reply-needed` | The only write. It's audited and can be undone in the web admin |
 
-## How access is limited
+A thread **needs a reply** when a group member wrote to you (in To or Cc), the sender isn't automated, and nobody has replied since. Its deadline is set per group in **business days** (Monday to Friday in your time zone, minus the holidays you list). A thread is **waiting on them** when you wrote last. Every agent call is written to the audit log.
 
-1. **Google side:** the OAuth token has only the `gmail.metadata` scope. Google refuses message bodies, attachments, sending and changes for this token, whatever code uses it.
-2. **MailBroker side:** every request goes through `internal/broker`, which drops anything not from a watched sender. The watch list is in your config file. Agents can read it but can't change it.
-3. **Network:** it listens only on loopback, requires a bearer API key on `/api` and `/mcp`, and rejects any Host header that isn't localhost (this blocks DNS-rebinding attacks).
+MailBroker sends no alerts itself. Run an agent on your own schedule and have it call `overdue` (see the example prompt in [docs/agents.md](docs/agents.md#scheduled-check-what-am-i-behind-on)).
 
-Keep `~/.config/mailbroker/` out of reach of agents that have shell access. An agent that can read `token.json` could call Gmail directly. The token is still metadata-only, but it would get around the watch list.
+## Security model
+
+- **Google side:** the server asks for the `gmail.readonly` scope only. It can't send, change or delete mail, because it never has a scope that allows it. `gmail.readonly` does cover the whole mailbox on Google's side, so MailBroker does the group filtering, and only mail that matches a group is stored.
+- **Secrets:** the Gmail refresh token and the database key are kept in the macOS login Keychain, not in files. The database is SQLite encrypted as a whole with SQLCipher, including its full-text index.
+- **Network:** MailBroker listens only on loopback and rejects any `Host` header that isn't localhost. It uses two ports:
+  - the **agent port** (default 8025) serves MCP at `/mcp` and REST at `/api/`, and requires an agent key (`Authorization: Bearer mb_…`);
+  - the **admin port** (default 8026) serves the web admin at `/admin/`, and serves no agent endpoints.
+
+### Trust model: the agent sandbox is the boundary
+
+The web admin has **no login**: no password, passkey or setup code. MailBroker doesn't try to tell you apart from your agents. Your agents' sandbox does that. Anything that runs unsandboxed (you, your shell, your browser) is trusted, as it is for everything else in your account. So:
+
+- **Run agents in a sandbox,** and allow them the **agent port only**. Never allow the admin port.
+- **Deny agents reads of MailBroker's data and logs:** `~/Library/Application Support/MailBroker/` and `~/Library/Logs/MailBroker/`.
+- The admin still defends against websites: every admin request must have a localhost `Host`, and every write a same-origin `Origin` (or `Sec-Fetch-Site: same-origin`) and a CSRF token.
+- **Not covered:** an agent that drives your real, unsandboxed browser (a browser extension or a computer-use agent) could use the admin page. Don't give such an agent access while MailBroker is running.
+
+[docs/agents.md](docs/agents.md) has the sandbox settings for Claude Code, Codex and OpenCode.
 
 ## 1. Set up Google Cloud (one time)
 
-There's no API key for Gmail. Service accounts and API keys can't reach a personal `@gmail.com` mailbox, so access always goes through OAuth user consent. Full background: [docs/gmail-api-go.md](docs/gmail-api-go.md).
+There's no API key for Gmail. Service accounts and API keys can't reach a personal `@gmail.com` mailbox, so access goes through OAuth user consent. Background: [docs/gmail-api-go.md](docs/gmail-api-go.md).
 
 1. Go to <https://console.cloud.google.com/> and create a project, e.g. "MailBroker". No billing account is needed.
-2. **APIs & Services → Library**: enable **Gmail API**.
-3. **Google Auth Platform → Branding**: set an app name and a support email.
-4. **Audience**: choose **External** (the only option for a personal account) and add your Gmail address under **Test users**.
-5. **Data Access**: add `https://www.googleapis.com/auth/gmail.metadata`.
-6. **Clients → Create client → Desktop app**. Download the JSON and save it as `~/.config/mailbroker/credentials.json`.
+2. **APIs & Services → Library:** enable **Gmail API**.
+3. **Google Auth Platform → Branding:** set an app name and a support email.
+4. **Audience:** choose **External** (the only option for a personal account), and add your Gmail address under **Test users**.
+5. **Data Access:** add `https://www.googleapis.com/auth/gmail.readonly`.
+6. **Clients → Create client → Desktop app.** Download the JSON and save it as `~/Library/Application Support/MailBroker/credentials.json` (or set `credentials_file` in the config). A Desktop-app client accepts the `http://localhost:<admin port>/admin/accounts/callback` redirect MailBroker uses, so there's no redirect URI to register.
 
-At consent you'll see *"Google hasn't verified this app"*. That's expected for a personal app: click **Advanced → Go to MailBroker**.
+Without the credentials file, `serve` still runs, but the Accounts page can't connect Gmail. Restart `serve` after you add it.
 
-**The 7-day limit:** while the app's publishing status is *Testing*, Google expires the authorization after 7 days. MailBroker then reports `run mailbroker auth again`. You have two options:
+When you connect, Google shows *"Google hasn't verified this app"*. That's expected for a personal app: click **Advanced → Go to MailBroker**.
 
-- Stay in Testing and re-run `mailbroker auth` weekly.
-- Under **Audience**, click **Publish app** (*In production*, unverified) to get a long-lived refresh token. Google may ask for branding details first. `gmail.metadata` is a restricted scope, so this relies on the personal-use allowance (up to 100 users), not on verification.
+**The 7-day limit:** while the app's publishing status is **Testing**, Google expires the authorization after 7 days. MailBroker then marks the account **needs reconnect** on the Accounts page, and the agent tools (`overdue` in particular) report it, so an empty result isn't mistaken for "nothing overdue". You have two options:
 
-To revoke access, go to <https://myaccount.google.com/permissions>. If you change scopes, delete `token.json` and re-authorize.
+- Stay in Testing, and click **Reconnect** on the Accounts page each week.
+- Under **Audience**, click **Publish app** (*In production*, unverified) to get a long-lived refresh token. Google may ask for branding details first. `gmail.readonly` is a restricted scope, so this relies on the personal-use allowance (up to 100 users), not on verification.
 
-## 2. Configure
+To revoke access, go to <https://myaccount.google.com/permissions>. **Disconnect** on the Accounts page deletes the token from the Keychain but keeps the stored mail.
 
-```sh
-mkdir -p ~/.config/mailbroker
-cp config.example.json ~/.config/mailbroker/config.json
-go run ./cmd/mailbroker keygen        # paste into api_key
-$EDITOR ~/.config/mailbroker/config.json   # set addresses / domains
-```
+## 2. Install
 
-A domain also matches its subdomains (`mybank.com` matches `alerts.mybank.com`).
-
-## 3. Authorize and run
+MailBroker needs macOS, Go, and cgo (for SQLCipher and the Keychain).
 
 ```sh
-go build -o mailbroker ./cmd/mailbroker
-./mailbroker auth     # opens a consent URL; saves token.json (0600)
-./mailbroker serve    # http://127.0.0.1:8025
+make install                # build, sign, install, and start at login
+make install SIGN_IDENTITY="MailBroker Local Signing"   # with a stable signing identity (see below)
+make uninstall              # stop it and remove the plist and binary
+make plist                  # print the launchd plist without installing anything
 ```
 
-## 4. Connect an agent
+`make install` builds MailBroker, code-signs it, installs it to `~/Library/Application Support/MailBroker/bin/mailbroker`, and writes and loads a per-user launchd agent, `~/Library/LaunchAgents/com.mailbroker.plist`. That runs `mailbroker serve` at login and restarts it if it crashes. Logs (stdout and stderr) go to `~/Library/Logs/MailBroker/mailbroker.log`. After loading, the install checks `/healthz` on both ports. `make uninstall` keeps your logs, your data and the Keychain items.
 
-Claude Code over HTTP:
-
-```sh
-claude mcp add --transport http mailbroker http://127.0.0.1:8025/mcp \
-  --header "Authorization: Bearer $(jq -r .api_key ~/.config/mailbroker/config.json)"
-```
-
-Or over stdio. With stdio, no server needs to be running and no API key is used:
-
-```sh
-claude mcp add mailbroker -- "$PWD/mailbroker" mcp
-```
-
-Tools:
-
-- `list_watched_senders`: the addresses and domains that are watched.
-- `check_mail { since_hours?, unread_only?, sender? }`: matching messages, newest first. `sender` must be on the watch list, or the call is refused.
-
-## Run in the background (launchd)
-
-`make install` builds MailBroker (cgo is required for SQLCipher and the Keychain), code-signs it, installs it to `~/Library/Application Support/MailBroker/bin/mailbroker`, and writes and loads a per-user launchd agent, `~/Library/LaunchAgents/com.mailbroker.plist`, which runs `mailbroker serve` at login and restarts it if it crashes. Logs (stdout and stderr) go to `~/Library/Logs/MailBroker/mailbroker.log`. `make uninstall` unloads the agent and removes the plist and the binary. It keeps your logs, your data and the Keychain items.
-
-```sh
-make install SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-make uninstall
-make plist          # print the plist without installing anything
-```
-
-### Two ports
-
-`serve` listens on two loopback ports and prints both URLs:
-
-- the **agent port** (`port`, default 8025): MCP at `/mcp` and REST at `/api/`, for agents with a key;
-- the **admin port** (`admin_port`, default 8026): the web admin at `http://localhost:8026/admin/`, for you.
-
-The admin has no login: the agent sandbox is the trust boundary (see `docs/design.md`, "Trust boundary"). Allow agents the agent port only, never the admin port, and deny them MailBroker's data folder and logs. Open the admin as `http://localhost:…`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin (a `127.0.0.1` page load is redirected there).
+To run it by hand instead: `make` (or `CGO_ENABLED=1 go build -o mailbroker ./cmd/mailbroker`), then `./mailbroker serve`.
 
 ### Code signing
 
-The Keychain remembers which program may read MailBroker's items by its code signature. An unsigned or ad-hoc-signed binary gets a new identity whenever its code changes, so after a rebuild macOS asks again, "mailbroker wants to use your confidential information". Sign with a stable identity to avoid that. The install signs with the identifier `com.mailbroker` (`SIGN_ID`) and the hardened runtime, and prints the designated requirement it used.
+The Keychain remembers which program may read MailBroker's items by its code signature. An unsigned or ad-hoc-signed binary gets a new identity whenever its code changes, so after a rebuild macOS asks again, "mailbroker wants to use your confidential information". A stable signing identity is meant to avoid that. The install signs with the identifier `com.mailbroker` (`SIGN_ID`) and the hardened runtime, and prints the designated requirement it used.
 
 - **Developer ID** (if you're in the Apple Developer Program): create a "Developer ID Application" certificate in Xcode → Settings → Accounts → Manage Certificates, then pass its name as `SIGN_IDENTITY`. `security find-identity -v -p codesigning` lists the names you can use.
 - **Local self-signed certificate** (free): open Keychain Access → Certificate Assistant → Create a Certificate…, name it e.g. `MailBroker Local Signing`, choose Identity Type **Self Signed Root** and Certificate Type **Code Signing**, and create it in the login keychain. Then `make install SIGN_IDENTITY="MailBroker Local Signing"`. If `codesign` reports the identity isn't valid, open the certificate in Keychain Access and set **Trust → Code Signing** to **Always Trust**.
 - **Ad-hoc** (the default, `SIGN_IDENTITY=-`): works, but expect a Keychain prompt after each rebuild that changes the binary. Click **Always Allow**.
 
-The designated requirement for a certificate identity names the identifier and the certificate, so it stays the same across rebuilds. For ad-hoc signing it's the binary's hash (`cdhash H"…"`).
+For a certificate identity, the designated requirement names the identifier and the certificate, so it stays the same across rebuilds. For ad-hoc signing it's the binary's hash (`cdhash H"…"`).
 
-### Settings
+> **Not yet verified (issue 0022 is still open):** that a rebuild plus `make install` with a stable identity really brings up no Keychain prompt has not been tested on a real install. The install, launchd service, restart on crash and uninstall have been tested, with ad-hoc signing only. If you see a prompt after a signed rebuild, please add a note to issue 0022.
+
+### Install settings
 
 All optional, given as `make` variables or environment variables:
 
@@ -127,27 +111,94 @@ All optional, given as `make` variables or environment variables:
 | `ADMIN_HEALTH_URL` | `http://localhost:${ADMIN_PORT:-8026}/healthz` | admin port, checked after loading |
 | `SERVICE_ENV` | | extra `NAME=value` pairs for the service, space-separated |
 
+`PORT` and `ADMIN_PORT` must be numbers and must differ. They're written into the plist only when set, so otherwise the config file decides.
+
 To check on the service: `launchctl print gui/$(id -u)/com.mailbroker`, `curl http://localhost:8025/healthz` (and `:8026` for the admin), and `tail -f ~/Library/Logs/MailBroker/mailbroker.log`.
 
-## Design notes
+## 3. Configure (optional)
 
-- **Why no Gmail search?** The metadata scope doesn't allow Gmail's `q` search, so MailBroker lists recent message IDs in `label` and fetches only the `From` and `Subject` headers, at most `max_scan` messages per query, 8 at a time. Headers are cached in memory. Switching to `gmail.readonly` would allow `from:` searches, but the token could then read every message body. Metadata is the safer trade.
-- **Quota:** the per-user limit is 6,000 units a minute, and each header fetch costs 5. The cache keeps repeated queries cheap. Rate-limit errors (429, or 403 `rateLimitExceeded`) are retried with exponential backoff.
-- **Time window:** defaults to 24h and is capped at 7 days.
-- `hide_subject: true` reports only who sent mail and when.
+Everything you manage day to day (accounts, groups, keys, time zone, holidays) lives in the encrypted database and is set in the web admin. The config file only covers ports and paths, and it's optional: with no file, every setting takes its default.
+
+MailBroker looks for it in this order: the `-config` flag, then `$MAILBROKER_CONFIG`, then `~/Library/Application Support/MailBroker/config.json`.
+
+```json
+{
+  "port": 8025,
+  "admin_port": 8026,
+  "credentials_file": "~/Library/Application Support/MailBroker/credentials.json",
+  "database": "~/Library/Application Support/MailBroker/mailbroker.db",
+  "sync_interval": "5m"
+}
+```
+
+| Key | Default | |
+|---|---|---|
+| `port` | `8025` | the agent port (MCP and REST) |
+| `admin_port` | `8026` | the admin port (web admin); must differ from `port` |
+| `credentials_file` | `credentials.json` in the data folder | the Google Desktop-app OAuth client JSON |
+| `database` | `mailbroker.db` in the data folder | the SQLCipher database |
+| `sync_interval` | `5m` | how often Gmail history is polled, as a Go duration; at least `30s` |
+
+Paths may start with `~/`. Relative paths are resolved against the config file's folder. Unknown keys are an error (the prototype's `listen`, `api_key`, `token_file`, `addresses` and `domains` are gone).
+
+### Commands
+
+```
+mailbroker [-config path] serve [-port N] [-admin-port N]
+mailbroker [-config path] mcp [-port N]
+mailbroker version
+```
+
+- `serve` runs MCP and REST on the agent port and the web admin on the admin port, and prints both URLs. `-port` and `-admin-port` override the config.
+- `mcp` is MCP over stdio for agents that launch their server as a command. It's a thin client: it forwards to the running server's agent port, using the key in `$MAILBROKER_KEY`. It never opens the database, the Keychain or the rest of the config, so **`serve` must be running**. It finds the agent port from `-port`, then `$MAILBROKER_PORT`, then the config file's `port`, then 8025.
+- `version` prints the version.
+
+## 4. First run
+
+1. Open **<http://localhost:8026/>** (it redirects to `/admin/`). Use `localhost`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin. There's nothing to sign in to.
+2. **Accounts:** click **Connect Gmail** and approve the `gmail.readonly` consent in Google.
+3. **Groups:** create a group, e.g. "Boat Project". Add its members as email addresses or domains (a domain also matches its subdomains), a start date (how far back to sync, 90 days by default) and a reply deadline in business days. MailBroker backfills the group's mail, and keeps it current every `sync_interval`.
+4. **Settings:** set your time zone and holidays, which the business-day deadlines use.
+5. **Agent keys:** create a key, name it after the agent, and choose the groups it may see. The key (`mb_…`) is **shown once**, with ready-to-paste setup for Claude Code, Codex and OpenCode. You can change its groups or revoke it later.
+6. **Threads** lists threads by group and status, where you can dismiss one (no reply needed) or undo a dismissal. **Audit log** shows every agent call and admin change.
+
+## 5. Connect an agent
+
+Over HTTP, point the agent at `http://localhost:8025/mcp` with the header `Authorization: Bearer mb_…`. For Claude Code:
+
+```sh
+claude mcp add --transport http mailbroker http://localhost:8025/mcp \
+  --header "Authorization: Bearer mb_…"
+```
+
+Over stdio, the agent runs `mailbroker mcp` with the key in `MAILBROKER_KEY`. `serve` must be running:
+
+```sh
+claude mcp add mailbroker --env MAILBROKER_KEY=mb_… -- \
+  "$HOME/Library/Application Support/MailBroker/bin/mailbroker" mcp
+```
+
+If the agent port isn't 8025, add `-port N` after `mcp`, or `--env MAILBROKER_PORT=N`. Pass the port that way inside a sandbox too, so `mcp` doesn't try to read `config.json` from the data folder the sandbox denies.
+
+[docs/agents.md](docs/agents.md) covers Claude Code, Codex and OpenCode over both transports, each tool's sandbox settings, and an example scheduled prompt.
 
 ## Layout
 
 ```
-cmd/mailbroker/        CLI: keygen, auth, serve, mcp
-internal/config/       config file loading
-internal/broker/       policy: watch-list matching, filtering (tested)
-internal/gmailsrc/     OAuth flow + metadata-only Gmail reads
-internal/server/       REST, MCP tools, web UI (static/), auth + host guards
+cmd/mailbroker/        serve, mcp (stdio), version; config file
+internal/app/          assembles store, sync, admin and agent API on two loopback ports
+internal/store/        SQLCipher database, migrations, queries
+internal/secrets/      Keychain access
+internal/gmailsrc/     OAuth, Gmail client, query builder, history
+internal/mimetext/     MIME → plain text, quote trimming, attachments
+internal/model/        groups, matching, thread status classifier
+internal/bizdays/      business-day math
+internal/sync/         backfill, incremental sync, re-match
+internal/admin/        web admin (admin port)
+internal/agentapi/     key auth, MCP tools, REST (agent port)
+internal/mcpproxy/     the stdio client behind `mailbroker mcp`
+internal/e2e/          end-to-end test against a fake Gmail
+scripts/               launchd install and uninstall
 ```
 
-## Next ideas
-
-- Push instead of poll: poll `users.history.list` from a stored `historyId` (simple for one mailbox), or use `users.watch` with Pub/Sub, then raise a notification when new watched mail arrives.
-- Store the refresh token in the macOS Keychain instead of `token.json`.
-- A `launchd` plist so `serve` starts at login.
+Development: `make test` runs `gofmt -l .`, `go vet ./...` and `go test ./...`. Tests never call real Gmail.

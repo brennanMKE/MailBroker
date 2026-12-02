@@ -98,10 +98,11 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 - Listens only on loopback, and rejects any Host header that isn't localhost (`internal/app`). Two listeners: the agent port (default 8025) and the admin port (default 8026).
 - Runs as your macOS user under `launchd`. The binary is code-signed with a stable identity so Keychain access isn't prompted again after every rebuild.
 
-## Package layout (target)
+## Package layout
 
 ```
-cmd/mailbroker/          serve, mcp (stdio), version
+cmd/mailbroker/          serve, mcp (stdio), version; the optional config file
+internal/app/            assembles store, sync, admin and agent API on two loopback ports
 internal/store/          SQLCipher database, migrations, queries
 internal/secrets/        Keychain access
 internal/gmailsrc/       OAuth, Gmail client, query builder, history
@@ -110,9 +111,10 @@ internal/model/          groups, matching, thread status classifier
 internal/bizdays/        business-day math
 internal/sync/           backfill, incremental sync, re-match
 internal/admin/          admin handlers, web UI (admin port)
-internal/agentapi/       key auth, MCP tools, REST
+internal/agentapi/       key auth, MCP tools, REST (agent port)
 internal/mcpproxy/       stdio client for `mailbroker mcp`: forwards to the agent port, holds no data
-internal/app/            assembles store, sync, admin and agent API on two loopback ports
+internal/e2e/            end-to-end test: the assembled server against a fake Gmail
+scripts/                 launchd install and uninstall (`make install`, `make uninstall`)
 ```
 
-The prototype's `internal/broker`, `internal/config` and `internal/server` (a watch list in `config.json`) were removed in issue 0021. `internal/app` assembles the server for `cmd/mailbroker serve`.
+The prototype's `internal/broker`, `internal/config` and `internal/server` (a watch list in `config.json`) were removed in issue 0021. Setup and agent configuration are in the [README](../README.md) and [agents.md](agents.md).
