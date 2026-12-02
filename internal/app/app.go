@@ -134,9 +134,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 				return nil, err
 			}
 			return gmailsrc.NewSource(c), nil
+		case mailsrc.ProviderIMAP:
+			return imapSource(ctx, st, cfg.Secrets, acct)
 		default:
-			// IMAP sync lands with issue 0033.
-			return nil, fmt.Errorf("mail provider %q is not supported yet", acct.Provider)
+			return nil, fmt.Errorf("mail provider %q is not supported", acct.Provider)
 		}
 	})
 	syncer.Logf = cfg.Logf

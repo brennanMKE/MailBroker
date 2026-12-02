@@ -1,6 +1,7 @@
 // Package mailsrc is the provider-neutral seam between sync and a mail
 // provider. internal/sync reads every account through a Source; each
-// provider (the Gmail API in internal/gmailsrc, IMAP later) implements it.
+// provider (the Gmail API in internal/gmailsrc, IMAP in internal/imapsrc)
+// implements it.
 //
 // IDs are opaque strings chosen by the source and stable within one account:
 // message IDs, thread IDs and the change cursor. Sync stores them as they
@@ -91,6 +92,24 @@ type Source interface {
 	Changes(ctx context.Context, cursor string) (Changes, error)
 }
 
+// ThreadMerger is implemented by sources that build threads themselves from
+// Message-ID, In-Reply-To and References (IMAP without Gmail's X-GM-THRID).
+// A new message can link two threads that were stored separately, so after
+// each Search or Changes call sync takes the merges and moves every stored
+// thread From into Into before it uses the thread IDs the call returned
+// (those already name Into).
+type ThreadMerger interface {
+	// TakeMerges returns the merges found since the last call and forgets
+	// them.
+	TakeMerges() []ThreadMerge
+}
+
+// ThreadMerge says the thread From is now part of the thread Into. Both
+// are thread IDs the source returned earlier.
+type ThreadMerge struct {
+	From, Into string
+}
+
 // Profile identifies an account.
 type Profile struct {
 	// Address is the account's primary email address.
@@ -131,9 +150,9 @@ type Message struct {
 	// ID is the source's message ID, unique and stable within the account.
 	ID string
 	// ThreadID is the source's thread ID. Sources with native threads (the
-	// Gmail API, Gmail's X-GM-THRID over IMAP) set it. Sync currently
-	// requires it; threading from Message-ID, In-Reply-To and References
-	// (issues 0032 and 0033) will fill it in for sources without one.
+	// Gmail API, Gmail's X-GM-THRID over IMAP) use theirs; the IMAP source
+	// builds the rest from Message-ID, In-Reply-To and References
+	// (model.AssignThreads). Sync skips a message without one.
 	ThreadID string
 	// Date is when the message arrived in the mailbox (Gmail's
 	// internalDate, IMAP's INTERNALDATE). Status deadlines count from it.

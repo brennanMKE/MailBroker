@@ -96,18 +96,25 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 		return res, err
 	}
 
-	threads, err := s.searchThreads(ctx, c, members, start)
+	threads, merged, err := s.searchThreads(ctx, c, acct, members, start)
 	if err != nil {
 		return res, fmt.Errorf("sync: search for group %q: %w", group.Name, err)
 	}
 	res.ThreadsSearched = len(threads)
+	// A thread merged into one the group already has needs its status
+	// recomputed even if the search doesn't revisit it.
+	for _, id := range merged {
+		if gids, err := s.Store.ThreadGroupIDs(ctx, id); err == nil && containsID(gids, group.ID) {
+			res.ThreadIDs = mergeIDs(res.ThreadIDs, []int64{id})
+		}
+	}
 
 	for _, tid := range threads {
 		if done[tid] {
 			// Finished earlier in this run; it may still belong to the group.
 			if t, err := s.Store.GetThreadBySourceID(ctx, acct.ID, tid); err == nil {
 				if gids, err := s.Store.ThreadGroupIDs(ctx, t.ID); err == nil && containsID(gids, group.ID) {
-					res.ThreadIDs = append(res.ThreadIDs, t.ID)
+					res.ThreadIDs = mergeIDs(res.ThreadIDs, []int64{t.ID})
 				}
 			}
 			continue
@@ -118,7 +125,7 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 		}
 		res.MessagesFetched += fetched
 		if id != 0 {
-			res.ThreadIDs = append(res.ThreadIDs, id)
+			res.ThreadIDs = mergeIDs(res.ThreadIDs, []int64{id})
 		}
 		if err := s.Store.MarkBackfillThreadDone(ctx, acct.ID, group.ID, tid); err != nil {
 			return res, err
@@ -173,32 +180,60 @@ func (s *Syncer) backfillAccount(ctx context.Context, acct store.Account) ([]int
 }
 
 // searchThreads runs the source search for members since start and returns
-// the matching source thread IDs, each once, in the order found. With no
-// members it searches nothing.
-func (s *Syncer) searchThreads(ctx context.Context, c mailsrc.Source, members []store.Member,
-	start time.Time) ([]string, error) {
+// the matching source thread IDs, each once, in the order found, and the
+// internal IDs of stored threads the search merged (see applyMerges). With
+// no members it searches nothing.
+func (s *Syncer) searchThreads(ctx context.Context, c mailsrc.Source, acct store.Account, members []store.Member,
+	start time.Time) ([]string, []int64, error) {
 	addrs, domains := addressesAndDomains(members)
 	q := mailsrc.Query{Addresses: addrs, Domains: domains, Since: start}
 	if q.Empty() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	refs, err := c.Search(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	merged, err := s.applyMerges(ctx, c, acct)
+	if err != nil {
+		return nil, nil, err
 	}
 	var out []string
 	seen := map[string]bool{}
 	for _, r := range refs {
 		if r.ThreadID == "" {
-			// Header threading (issues 0032, 0033) will assign threads to
-			// sources without native thread IDs; until then such mail
-			// can't be stored.
+			// Every source assigns threads (the IMAP source from headers),
+			// so such a message can't be stored.
 			s.logf("sync: skipping message %q without a thread ID", r.ID)
 			continue
 		}
 		if !seen[r.ThreadID] {
 			seen[r.ThreadID] = true
 			out = append(out, r.ThreadID)
+		}
+	}
+	return out, merged, nil
+}
+
+// applyMerges moves the stored threads the source merged
+// (mailsrc.ThreadMerger: a new message linked two threads stored
+// separately) into their targets, and returns the internal IDs of the
+// resulting threads, each once. Call it right after Search or Changes,
+// before looking up the thread IDs they returned.
+func (s *Syncer) applyMerges(ctx context.Context, c mailsrc.Source, acct store.Account) ([]int64, error) {
+	m, ok := c.(mailsrc.ThreadMerger)
+	if !ok {
+		return nil, nil
+	}
+	var out []int64
+	for _, mg := range m.TakeMerges() {
+		id, err := s.Store.MergeThreads(ctx, acct.ID, mg.From, mg.Into)
+		if err != nil {
+			return out, err
+		}
+		if id != 0 {
+			s.logf("sync: %s: merged thread %q into %q", acct.Email, mg.From, mg.Into)
+			out = mergeIDs(out, []int64{id})
 		}
 	}
 	return out, nil

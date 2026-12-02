@@ -51,8 +51,15 @@ Agents run under sandbox restrictions, and MailBroker doesn't. **The sandbox, no
 - **Backfill:** when a group is created, or members are added, search the source for mail from, to or cc any member since the group's start date (set per group, default 90 days back). For the Gmail API that is `from:`/`to:`/`cc:` with `after:`.
 - **Incremental:** every few minutes, ask the source for changes since the stored cursor (Gmail API: `users.history.list` from the `historyId`). If the cursor has expired (`mailsrc.ErrCursorExpired`; Gmail answers 404), fall back to a backfill from the group start dates.
 - **Membership changes:** when a group's members change, re-match the stored messages and backfill the new members.
-- Rate limits are retried with exponential backoff inside each source (Gmail API: `internal/gmailsrc/retry.go`). A source whose credentials stop working returns `mailsrc.ErrReauth`, and the account is marked "reconnect".
-- Threads currently come from the source's native thread IDs (Gmail's `threadId`). Threading from `Message-ID`, `In-Reply-To` and `References` for sources without them is issue 0032.
+- Rate limits are retried with exponential backoff inside each source (Gmail API: `internal/gmailsrc/retry.go`; IMAP: throttling and dropped connections in `imapsrc.Source`). A source whose credentials stop working returns `mailsrc.ErrReauth`, and the account is marked "reconnect".
+- Threads come from the source's native thread IDs when it has them (Gmail's `threadId`, or `X-GM-THRID` over IMAP). Otherwise the IMAP source builds them with `model.AssignThreads` from `Message-ID`, `In-Reply-To` and `References`, over the new mail and the account's stored messages, so new mail joins the thread it was stored under. When a new message links two stored threads, the source reports the merge (`mailsrc.ThreadMerger`) and sync moves the messages and group status of one into the other (`store.MergeThreads`).
+
+#### IMAP sync (issue 0033)
+- `imapsrc.Source` reads the `\All` mailbox (Gmail's All Mail) when the server has one, otherwise the inbox, plus the Sent mailbox. A message in Sent is `from_me`; `\Draft` marks a draft. A message's ID is its `Message-ID` (`mid:<id>`), so the copy in All Mail and the copy in Sent are stored once, and a rebuilt mailbox doesn't duplicate mail. A message with no `Message-ID` falls back to `uid:<mailbox>/<uidvalidity>/<uid>`.
+- **Backfill:** `UID SEARCH SINCE` (the day before the start date, since IMAP compares dates only) with `FROM`/`TO`/`CC` per member, then the exact arrival time and membership are checked locally.
+- **Incremental:** the cursor holds each mailbox's `UIDVALIDITY`, `UIDNEXT` and `HIGHESTMODSEQ`. Each pass fetches every UID at or above the stored `UIDNEXT` (group mail or not, like the Gmail history). A changed `UIDVALIDITY`, or a different set of mailboxes, is `mailsrc.ErrCursorExpired`, so the account is backfilled again.
+- Each source call connects, works and logs out, so no IMAP connection outlives a pass.
+- Not yet: expunges and flag changes are not reported (the cursor records `HIGHESTMODSEQ` for that), and a thread's older messages are fetched only if a search or a pass finds them.
 
 ### Thread status (per thread, per group)
 A thread's state is computed from its messages in time order:
@@ -110,7 +117,7 @@ MailBroker never changes, deletes or sends mail. Where that guarantee comes from
 
 - **Gmail API:** Google enforces it. The token has only the `gmail.readonly` scope.
 - **IMAP:** MailBroker enforces it. An app password is **not limited**: it can read, change, delete and send mail, so a leaked app password is as strong as the account password for mail. The guarantee comes from MailBroker's code:
-  - `internal/imapsrc` exposes only `Dial`, `Mailboxes`, `Examine`, `Search`, `Fetch`, `Close` and capability queries, and never hands out the underlying connection. The only commands it sends are `CAPABILITY`, `STARTTLS`, `AUTHENTICATE`/`LOGIN`, `LIST`, `EXAMINE` (never `SELECT`), `UID SEARCH`, `UID FETCH` with `BODY.PEEK[]` (never `BODY[]` or `RFC822`, so `\Seen` never changes) and `LOGOUT`. `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `CREATE` and `RENAME` are not reachable.
+  - `internal/imapsrc` exposes only `Dial`, `Mailboxes`, `Examine`, `Search`, `Fetch`, `Close`, capability queries and the `Source` adapter built on them, and never hands out the underlying connection. The only commands it sends are `CAPABILITY`, `STARTTLS`, `AUTHENTICATE`/`LOGIN`, `LIST`, `EXAMINE` (never `SELECT`), `UID SEARCH`, `UID FETCH` with `BODY.PEEK[]` (never `BODY[]` or `RFC822`, so `\Seen` never changes) and `LOGOUT`. `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `CREATE` and `RENAME` are not reachable.
   - The agent API holds only the store. It imports no mail source, credentials or SMTP, so no tool or REST route reaches the mail server. `mark_no_reply_needed` changes only MailBroker's own thread status.
   - The web admin's Accounts page says this where you add an account: read-only comes from MailBroker, and the app password itself is not limited (issue 0034). The admin's connection test uses only `Dial` and `Mailboxes`.
 - **Tests that hold the line:** `imapsrc` `TestAPIExposesOnlyReadOperations` (the exported API is a reviewed list), `TestReadOnlyCommands` (every command a whole sync sends, plain and Gmail-style, against an in-process server), `TestSyncLeavesFlagsUnchanged` and `TestFetchDoesNotSetSeen` (flags on the server before and after); `agentapi` `TestToolsHaveNoMailboxWrite`, `TestAgentAPIHasNoMailboxAccess` and `TestMarkNoReplyNeededChangesOnlyMailBrokerState`.
@@ -125,6 +132,7 @@ internal/store/          SQLCipher database, migrations, queries
 internal/secrets/        Keychain access
 internal/mailsrc/        provider-neutral mail source interface that sync reads accounts through
 internal/gmailsrc/       OAuth, Gmail client, query builder, history; the Gmail API mailsrc.Source
+internal/imapsrc/        read-only IMAP client; the IMAP mailsrc.Source (header threading, UIDNEXT cursor)
 internal/mimetext/       MIME → plain text, quote trimming, attachments
 internal/model/          groups, matching, thread status classifier
 internal/bizdays/        business-day math

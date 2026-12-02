@@ -293,11 +293,16 @@ func (s *Syncer) backfillMembers(ctx context.Context, acct store.Account, groupI
 	if err != nil {
 		return nil, err
 	}
-	tids, err := s.searchThreads(ctx, c, search, start)
+	tids, merged, err := s.searchThreads(ctx, c, acct, search, start)
 	if err != nil {
 		return nil, fmt.Errorf("sync: search for group %q: %w", g.Name, err)
 	}
 	var out []int64
+	for _, id := range merged {
+		if gids, err := s.Store.ThreadGroupIDs(ctx, id); err == nil && containsID(gids, groupID) {
+			out = mergeIDs(out, []int64{id})
+		}
+	}
 	for _, tid := range tids {
 		if t, err := s.Store.GetThreadBySourceID(ctx, acct.ID, tid); err == nil {
 			gids, err := s.Store.ThreadGroupIDs(ctx, t.ID)
@@ -315,7 +320,7 @@ func (s *Syncer) backfillMembers(ctx context.Context, acct store.Account, groupI
 			return out, err
 		}
 		if id != 0 {
-			out = append(out, id)
+			out = mergeIDs(out, []int64{id})
 		}
 	}
 	return out, nil
