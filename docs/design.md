@@ -1,0 +1,108 @@
+# MailBroker design
+
+MailBroker lets AI agents (Claude Code, Codex, OpenCode or any MCP client) keep you on top of email from defined **groups** of people, such as everyone on a client project, without ever giving them access to your Gmail account. Agents read a filtered local copy. Only the MailBroker server talks to Gmail.
+
+Decided 2026-12-01. Gmail API background: [gmail-api-go.md](gmail-api-go.md).
+
+## Goals
+
+- Group related senders: a **group** (e.g. "Boat Project") is a set of email addresses and domains. A domain also matches its subdomains. An address may belong to several groups.
+- Answer questions about group mail, including message content.
+- Track replies: tell you when you owe a reply and how overdue it is, and when you're waiting on them.
+- Agents never touch Gmail, the token, or mail outside the groups their key allows.
+
+## Roles and boundaries
+
+| Actor | Can | Cannot |
+|---|---|---|
+| You, in the web UI (passkey) | Connect Gmail accounts; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
+| Agent (API key, MCP or REST) | Read threads and messages in the groups its key allows; mark a thread "no reply needed" | Change groups, keys or settings; see other groups; reach Gmail; send |
+| MailBroker server | Sync from Gmail with the `gmail.readonly` scope | Send, modify or delete mail (no such scope) |
+
+The `gmail.readonly` scope covers the whole mailbox on Google's side. Group filtering is enforced by MailBroker, and the token is kept from agents by the Keychain.
+
+## Decisions
+
+### Gmail access
+- Scope: `gmail.readonly`, requested only by the server. OAuth uses a Desktop-app client with a loopback redirect and PKCE.
+- You connect an account from the web UI. Start with one account; the data model is multi-account from the start (every row carries `account_id`).
+- Refresh tokens are stored in the macOS Keychain, not in files. Handle `invalid_grant` (the 7-day expiry while the OAuth app is in Testing) by showing "reconnect" in the web UI and in the agent tools' status.
+
+### Storage
+- SQLite encrypted as a whole file with SQLCipher (cgo), so the FTS index is encrypted too. The database key is generated on first run and stored in the Keychain.
+- Stored per message: the headers (From, To, Cc, Subject, Date, Message-ID, List-Unsubscribe and Auto-Submitted), Gmail labels, thread ID, and the plain-text body with quoted replies trimmed. Attachments are recorded by name, MIME type and size only, never downloaded.
+- Only mail that matches some group is stored.
+
+### Sync
+- **Backfill:** when a group is created, or members are added, search Gmail for `from:` or `to:` any member, `after:` the group's start date (set per group, default 90 days back).
+- **Incremental:** poll `users.history.list` from the stored `historyId` every few minutes. If the history ID has expired (404), fall back to a backfill from the group start dates.
+- **Membership changes:** when a group's members change, re-match the stored messages and backfill the new members.
+- Rate limits are retried with exponential backoff (this already exists in `internal/gmailsrc/retry.go`).
+
+### Thread status (per thread, per group)
+A thread's state is computed from its messages in time order:
+
+- **`needs_reply`:** the latest message from a group member is newer than your latest reply, and:
+  - you are in its To or Cc,
+  - the sender is not automated (no `noreply`/`no-reply` local part, no `List-Unsubscribe`, no `Auto-Submitted` other than `no`), and
+  - nobody else replied after it.
+- **`waiting_on_them`:** your latest message is newer than the last message from a group member, it was sent to at least one member, and no member has answered it since.
+- **`done`:** anything else.
+- **`dismissed`:** the thread is marked "no reply needed", either by you in the web UI or by an agent. A new incoming message that would make it `needs_reply` clears the dismissal.
+
+"Your reply" means any message with the `SENT` label in that account, which covers Gmail send-as aliases.
+
+### Deadlines
+- Set per group, in **business days** (e.g. 1).
+- Business days are Monday to Friday in the configured time zone, minus the holiday dates listed in settings.
+- `due_at` = the arrival time of the message awaiting your reply, plus N business days. A message that arrives on a non-business day starts counting from the next business day's start.
+- `overdue_business_days` = whole business days past `due_at`, which is 0 when not yet overdue. Agents also get `due_at` and `overdue` (a boolean).
+
+### Agent API
+The same capability is offered over MCP (streamable HTTP at `/mcp`, and stdio via `mailbroker mcp`) and REST (`/api/...`). Every call carries an agent API key. Keys are stored hashed and are scoped to a list of groups; an agent can't tell that groups outside its scope exist.
+
+| Tool | Purpose |
+|---|---|
+| `list_groups` | The groups this key can see, with their deadline and counts by status |
+| `list_threads(group?, status?, since?)` | Thread summaries: subject, participants, last message, status, `due_at`, overdue |
+| `get_thread(thread_id)` | Messages with headers and trimmed text |
+| `search(text, group?)` | Full-text search over the stored subjects and bodies |
+| `overdue(group?)` | Threads that need a reply, sorted by how overdue they are |
+| `mark_no_reply_needed(thread_id, note?)` | The only write. Recorded in the audit log, and can be undone in the web UI |
+
+Every agent call is written to the audit log (key, tool, arguments, time).
+
+There are no server-side alerts. An agent run by your own scheduler calls `overdue` and tells you what's late.
+
+### Web UI
+- Sign-in is by **passkey** (WebAuthn, relying-party ID `localhost`), with a session cookie and CSRF protection.
+- First run: the server prints a one-time setup code in its own terminal, and that code is needed to register the first passkey. You start the server yourself the first time, so an agent never sees the code.
+- Pages:
+  - Accounts: connect or reconnect Gmail.
+  - Groups: members, start date, deadline.
+  - Agent keys: create, scope to groups, revoke. A key is shown once.
+  - Settings: time zone and holidays.
+  - Threads: by group and status, with dismiss and undo.
+  - Audit log.
+- The admin endpoints accept only the passkey session, never an agent key.
+
+### Network and process
+- Listens only on loopback, and rejects any Host header that isn't localhost (both already exist in `internal/server`).
+- Runs as your macOS user under `launchd`. The binary is code-signed with a stable identity so Keychain access isn't prompted again after every rebuild.
+
+## Package layout (target)
+
+```
+cmd/mailbroker/          serve, mcp (stdio), version
+internal/store/          SQLCipher database, migrations, queries
+internal/secrets/        Keychain access
+internal/gmailsrc/       OAuth, Gmail client, query builder, history
+internal/mimetext/       MIME → plain text, quote trimming, attachments
+internal/model/          groups, matching, thread status classifier
+internal/bizdays/        business-day math
+internal/sync/           backfill, incremental sync, re-match
+internal/admin/          passkey auth, admin handlers, web UI
+internal/agentapi/       key auth, MCP tools, REST
+```
+
+The current `internal/broker` and `internal/config` (watch list in `config.json`) are replaced and removed in issue 0021.
