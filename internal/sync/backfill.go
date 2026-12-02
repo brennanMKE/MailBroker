@@ -47,6 +47,12 @@ type BackfillResult struct {
 // before searching, so incremental sync sees anything that arrives during
 // the backfill); an existing history ID is never overwritten.
 func (s *Syncer) Backfill(ctx context.Context, acct store.Account, group store.Group) (BackfillResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backfill(ctx, acct, group)
+}
+
+func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.Group) (BackfillResult, error) {
 	var res BackfillResult
 	members, err := s.Store.ListMembers(ctx, group.ID)
 	if err != nil {
@@ -153,6 +159,12 @@ func (s *Syncer) Backfill(ctx context.Context, acct store.Account, group store.G
 // internal IDs of all threads associated with any group, without duplicates.
 // It stops at the first error.
 func (s *Syncer) BackfillAccount(ctx context.Context, acct store.Account) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backfillAccount(ctx, acct)
+}
+
+func (s *Syncer) backfillAccount(ctx context.Context, acct store.Account) ([]int64, error) {
 	groups, err := s.Store.ListGroups(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -160,7 +172,7 @@ func (s *Syncer) BackfillAccount(ctx context.Context, acct store.Account) ([]int
 	var out []int64
 	seen := map[int64]bool{}
 	for _, g := range groups {
-		res, err := s.Backfill(ctx, acct, g)
+		res, err := s.backfill(ctx, acct, g)
 		if err != nil {
 			return out, err
 		}

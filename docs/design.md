@@ -87,7 +87,7 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 - The admin endpoints accept only the passkey session, never an agent key.
 
 ### Network and process
-- Listens only on loopback, and rejects any Host header that isn't localhost (both already exist in `internal/server`).
+- Listens only on loopback, and rejects any Host header that isn't localhost (`internal/app`). Browser pages opened on `127.0.0.1` are redirected to `http://localhost:<port>`, the only origin passkeys accept.
 - Runs as your macOS user under `launchd`. The binary is code-signed with a stable identity so Keychain access isn't prompted again after every rebuild.
 
 ## Package layout (target)
@@ -103,6 +103,7 @@ internal/bizdays/        business-day math
 internal/sync/           backfill, incremental sync, re-match
 internal/admin/          passkey auth, admin handlers, web UI
 internal/agentapi/       key auth, MCP tools, REST
+internal/app/            assembles store, sync, admin and agent API on one loopback port
 ```
 
-The current `internal/broker` and `internal/config` (watch list in `config.json`) are replaced and removed in issue 0021.
+The prototype's `internal/broker`, `internal/config` and `internal/server` (a watch list in `config.json`) were removed in issue 0021. `internal/app` assembles the server for `cmd/mailbroker serve`.

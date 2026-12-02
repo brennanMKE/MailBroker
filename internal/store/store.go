@@ -59,6 +59,11 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	q.Set("_pragma_key", "x'"+hex.EncodeToString(key)+"'")
 	q.Set("_fk", "1")
 	q.Set("_busy_timeout", "5000")
+	// Take the write lock when a transaction begins. A deferred transaction
+	// that reads and then writes can fail with "database is locked" at once
+	// (no busy wait) when another connection, or another process such as
+	// `mailbroker mcp` next to `serve`, wrote in between.
+	q.Set("_txlock", "immediate")
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 
 	db, err := sql.Open("sqlite3", dsn)
@@ -74,7 +79,7 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 		}
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+	if err := setWAL(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: set WAL: %w", err)
 	}
@@ -84,6 +89,45 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// walWait bounds how long Open retries switching to WAL while another
+// connection holds the database.
+const walWait = 5 * time.Second
+
+// setWAL switches the file to write-ahead logging, so readers (such as
+// `mailbroker mcp`) don't block the writer (`mailbroker serve`) and the
+// other way around. The mode is stored in the file, so once set this is a
+// no-op. Changing it needs an exclusive lock, and SQLite doesn't apply the
+// busy timeout to that, so a busy database is retried here.
+func setWAL(ctx context.Context, db *sql.DB) error {
+	deadline := time.Now().Add(walWait)
+	for {
+		var mode string
+		err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
+		if err == nil && strings.EqualFold(mode, "wal") {
+			return nil
+		}
+		if err == nil {
+			err = db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode)
+			if err == nil && strings.EqualFold(mode, "wal") {
+				return nil
+			}
+			if err == nil {
+				err = fmt.Errorf("journal mode is %q", mode)
+			}
+		}
+		var serr sqlite3.Error
+		busy := errors.As(err, &serr) && (serr.Code == sqlite3.ErrBusy || serr.Code == sqlite3.ErrLocked)
+		if !busy || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // Close closes the database.
@@ -165,6 +209,14 @@ func (s *Store) migrate(ctx context.Context) error {
 			continue
 		}
 		err := s.inTx(ctx, func(tx *sql.Tx) error {
+			// Another process (serve and mcp open the same file) may have
+			// applied it since the list above was read. The transaction
+			// holds the write lock, so this check is final.
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schema_version WHERE version = ?`,
+				m.version).Scan(&n); err != nil || n > 0 {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 				return err
 			}
