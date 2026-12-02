@@ -30,7 +30,7 @@ func TestIMAPAccountGetsIMAPSource(t *testing.T) {
 	if err := secrets.SaveIMAPPassword(sec, acct.Email, "app-pass"); err != nil {
 		t.Fatal(err)
 	}
-	src, err := imapSource(ctx, a.Store, sec, acct)
+	src, err := imapSource(ctx, a.Store, sec, acct, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
-// Package e2e drives MailBroker end to end: a fake Gmail REST server, the
-// real sync engine and Runner, the encrypted store and the agent API served
-// over HTTP, assembled by app.New as the server does.
+// Package e2e drives MailBroker end to end: a mail source (a fake Gmail REST
+// server here, an in-process IMAP server in imap_test.go), the real sync
+// engine and Runner, the encrypted store and the agent API served over HTTP,
+// assembled by app.New as the server does.
 package e2e
 
 import (

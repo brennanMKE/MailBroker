@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 
@@ -14,8 +15,9 @@ import (
 // imapSource builds the mail source for an IMAP account (issue 0033): the
 // connection settings from the account, the app password from the
 // Keychain, and the stored messages for threading. A missing password
-// wraps mailsrc.ErrReauth, so sync marks the account "reconnect".
-func imapSource(ctx context.Context, st *store.Store, sec secrets.Store, acct store.Account) (mailsrc.Source, error) {
+// wraps mailsrc.ErrReauth, so sync marks the account "reconnect". tlsConfig
+// is Config.IMAPTLSConfig (nil means the system roots).
+func imapSource(ctx context.Context, st *store.Store, sec secrets.Store, acct store.Account, tlsConfig *tls.Config) (mailsrc.Source, error) {
 	pw, err := secrets.LoadIMAPPassword(sec, acct.Email)
 	if errors.Is(err, secrets.ErrNotFound) {
 		return nil, fmt.Errorf("%w: no IMAP app password is stored for %s", mailsrc.ErrReauth, acct.Email)
@@ -33,11 +35,12 @@ func imapSource(ctx context.Context, st *store.Store, sec secrets.Store, acct st
 	}
 	return imapsrc.NewSource(imapsrc.SourceConfig{
 		IMAP: imapsrc.Config{
-			Host:     acct.IMAP.Host,
-			Port:     acct.IMAP.Port,
-			Security: security,
-			Username: acct.IMAP.Username,
-			Password: pw,
+			Host:      acct.IMAP.Host,
+			Port:      acct.IMAP.Port,
+			Security:  security,
+			Username:  acct.IMAP.Username,
+			Password:  pw,
+			TLSConfig: tlsConfig,
 		},
 		Address: acct.Email,
 		Aliases: aliases,
