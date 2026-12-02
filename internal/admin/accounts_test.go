@@ -437,7 +437,7 @@ func TestAccountsLoadOAuthOnDemand(t *testing.T) {
 	b := ae.open()
 
 	page := string(b.get("/admin/accounts").body)
-	for _, want := range []string{"Set up Gmail access", file, "gmail.readonly", "Desktop app", "Check again"} {
+	for _, want := range []string{"Set up Gmail access", file, "gmail.readonly", "Desktop app", "Check again", "console.cloud.google.com/auth/clients", "console.cloud.google.com/auth/audience", "console.cloud.google.com/auth/scopes", "gmail.googleapis.com"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("setup page lacks %q:\n%s", want, page)
 		}

@@ -67,3 +67,5 @@ td.when { white-space: nowrap; color: var(--muted); font-variant-numeric: tabula
 
 ol.steps { padding-left: 1.4rem; margin: 0 0 1rem; line-height: 1.6; }
 ol.steps li { margin-bottom: .35rem; }
+ol.steps ul { margin: .25rem 0; padding-left: 1.2rem; }
+ol.steps pre { margin: .35rem 0; padding: .4rem .6rem; background: #8881; border-radius: 6px; overflow-x: auto; }
