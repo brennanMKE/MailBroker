@@ -3,6 +3,9 @@ module github.com/brennanMKE/mailbroker
 go 1.27.4
 
 require (
+	github.com/emersion/go-imap/v2 v2.0.0-beta.9
+	github.com/emersion/go-message v0.18.2
+	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6
 	github.com/keybase/go-keychain v0.0.1
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/mutecomm/go-sqlcipher/v4 v4.4.2
