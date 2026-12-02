@@ -173,6 +173,9 @@ type accountRow struct {
 	IsIMAP     bool
 	// ProviderLabel says how the account reads mail.
 	ProviderLabel string
+	// Aliases and Suggested count the account's other addresses and the
+	// suggestions waiting on its Addresses page.
+	Aliases, Suggested int
 }
 
 type accountsData struct {
@@ -271,6 +274,12 @@ func (a *Admin) renderAccountsWith(w http.ResponseWriter, r *http.Request, statu
 			Problem:       ac.State == store.AccountNeedsReconnect || ac.State == store.AccountError,
 			IsIMAP:        ac.Provider == mailsrc.ProviderIMAP,
 			ProviderLabel: "Gmail API",
+		}
+		if list, err := a.store.AccountAliases(r.Context(), ac.ID); err == nil {
+			row.Aliases = len(list)
+		}
+		if sugg, err := a.store.AliasSuggestions(r.Context(), ac.ID); err == nil {
+			row.Suggested = len(sugg)
 		}
 		if row.IsIMAP {
 			row.ProviderLabel = "IMAP · " + ac.IMAP.Host

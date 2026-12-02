@@ -65,7 +65,7 @@ A thread's state is computed from its messages in time order:
 - **`done`:** anything else.
 - **`dismissed`:** the thread is marked "no reply needed", either by you in the web UI or by an agent. A new incoming message that would make it `needs_reply` clears the dismissal.
 
-"Your reply" means any message the source marked `from_me` (Gmail's `SENT` label; for IMAP, the Sent mailbox), which covers send-as aliases. "You" as a recipient means the account's address or any of its stored aliases.
+"Your reply" means any message the source marked `from_me` (Gmail's `SENT` label; for IMAP, the Sent mailbox), which covers send-as aliases. "You" as a recipient means the account's address or any of its stored aliases, for every provider. Each alias has an origin: `provider` (listed by the source, like Gmail's send-as addresses, and replaced on every alias refresh) or `manual` (added or confirmed by you on the account's Addresses page, and kept across refreshes). IMAP can't list aliases (`Aliases` returns `ErrUnsupported`), so an IMAP account's aliases are all manual.
 
 ### Deadlines
 - Set per group, in **business days** (e.g. 1).
@@ -94,6 +94,7 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 - Pages:
   - Home: a getting-started checklist computed from the store until setup is done, then a status summary.
   - Accounts: add an IMAP account with an email address and an app password (provider presets for Gmail, iCloud, Fastmail and Yahoo, or Other with host, port, TLS mode and username). "Test connection" signs in and lists the mailboxes before anything is saved. The password goes only to the Keychain; Edit can replace it but never shows it, and an account whose login fails shows "reconnect" with a field for a new one. Outlook.com and Microsoft 365 are not supported (Microsoft requires OAuth for IMAP). The older Gmail API connection stays available under "Gmail API (older setup)". The page also says where read-only comes from (below).
+  - Addresses (one per account, linked from its Accounts row): the account's other addresses (aliases), which count as you for thread status. You add and remove addresses by hand; Gmail API accounts also list Gmail's send-as addresses, which sync refreshes and you can't remove here. The page suggests the From addresses of stored mail you sent (`from_me`) that aren't yours yet; a suggestion counts only after you click Confirm, never automatically. Every change is audited and recomputes thread status.
   - Groups: members, start date, deadline.
   - Agent keys: create, scope to groups, revoke. A key is shown once.
   - Settings: time zone and holidays.
