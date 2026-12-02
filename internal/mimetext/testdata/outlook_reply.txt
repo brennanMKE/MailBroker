@@ -1,0 +1,17 @@
+Hi Bob,
+
+Confirmed for Thursday at 8am. The travel lift is booked.
+
+Regards,
+Jane Doe
+Boatyard Operations
+
+________________________________
+From: Bob Smith <bob@example.com>
+Sent: Monday, November 30, 2026 10:02 AM
+To: Jane Doe <jane@boatyard.example.com>
+Subject: Re: Haul-out schedule
+
+Hi Jane,
+
+Thursday works for the haul-out.

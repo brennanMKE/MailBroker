@@ -1,0 +1,116 @@
+{
+  "id": "18f2a9c4b7e01d22",
+  "threadId": "18f2a1b0c3d4e5f6",
+  "labelIds": [
+    "SENT"
+  ],
+  "snippet": "Hi Jane, Thursday works for the haul-out.",
+  "historyId": "4821377",
+  "internalDate": "1796055240000",
+  "sizeEstimate": 48213,
+  "payload": {
+    "partId": "",
+    "mimeType": "multipart/mixed",
+    "filename": "",
+    "headers": [
+      {
+        "name": "From",
+        "value": "Bob Smith <bob@example.com>"
+      },
+      {
+        "name": "To",
+        "value": "Jane Doe <jane@boatyard.example.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "Re: Haul-out schedule"
+      },
+      {
+        "name": "Date",
+        "value": "Mon, 30 Nov 2026 10:02:00 -0800"
+      },
+      {
+        "name": "Content-Type",
+        "value": "multipart/mixed; boundary=\"000000000000a1b2c3\""
+      }
+    ],
+    "body": {
+      "size": 0
+    },
+    "parts": [
+      {
+        "partId": "0",
+        "mimeType": "multipart/alternative",
+        "filename": "",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "multipart/alternative; boundary=\"000000000000d4e5f6\""
+          }
+        ],
+        "body": {
+          "size": 0
+        },
+        "parts": [
+          {
+            "partId": "0.0",
+            "mimeType": "text/plain",
+            "filename": "",
+            "headers": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=\"UTF-8\""
+              }
+            ],
+            "body": {
+              "size": 227,
+              "data": "SGkgSmFuZSwKClRodXJzZGF5IHdvcmtzIGZvciB0aGUgaGF1bC1vdXQuIEknbGwgYnJpbmcgdGhlIHN1cnZleSByZXBvcnQuCgpUaGFua3MsCkJvYgoKT24gTW9uLCBOb3YgMzAsIDIwMjYgYXQgOToxNCBBTSBKYW5lIERvZSA8amFuZUBib2F0eWFyZC5leGFtcGxlLmNvbT4Kd3JvdGU6Cgo-IEJvYiwKPgo-IENhbiB3ZSBzY2hlZHVsZSB0aGUgaGF1bC1vdXQgZm9yIFRodXJzZGF5Pwo-Cj4gSmFuZQo="
+            }
+          },
+          {
+            "partId": "0.1",
+            "mimeType": "text/html",
+            "filename": "",
+            "headers": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=\"UTF-8\""
+              },
+              {
+                "name": "Content-Transfer-Encoding",
+                "value": "quoted-printable"
+              }
+            ],
+            "body": {
+              "size": 709,
+              "data": "PGRpdiBkaXI9Imx0ciI-PGRpdj5IaSBKYW5lLDwvZGl2PjxkaXY-PGJyPjwvZGl2PjxkaXY-VGh1cnNkYXkgd29ya3MgZm9yIHRoZSBoYXVsLW91dC4gSSdsbCBicmluZyB0aGUgPGEgaHJlZj0iaHR0cHM6Ly9kcml2ZS5leGFtcGxlLmNvbS9zdXJ2ZXkiPnN1cnZleSByZXBvcnQ8L2E-LjwvZGl2PjxkaXY-PGJyPjwvZGl2PjxkaXY-VGhhbmtzLDwvZGl2PjxkaXY-Qm9iPC9kaXY-PC9kaXY-PGJyPjxkaXYgY2xhc3M9ImdtYWlsX3F1b3RlIGdtYWlsX3F1b3RlX2NvbnRhaW5lciI-PGRpdiBkaXI9Imx0ciIgY2xhc3M9ImdtYWlsX2F0dHIiPk9uIE1vbiwgTm92IDMwLCAyMDI2IGF0IDk6MTQgQU0gSmFuZSBEb2UgJmx0OzxhIGhyZWY9Im1haWx0bzpqYW5lQGJvYXR5YXJkLmV4YW1wbGUuY29tIj5qYW5lQGJvYXR5YXJkLmV4YW1wbGUuY29tPC9hPiZndDsgd3JvdGU6PGJyPjwvZGl2PjxibG9ja3F1b3RlIGNsYXNzPSJnbWFpbF9xdW90ZSIgc3R5bGU9Im1hcmdpbjowcHggMHB4IDBweCAwLjhleDtib3JkZXItbGVmdDoxcHggc29saWQgcmdiKDIwNCwyMDQsMjA0KTtwYWRkaW5nLWxlZnQ6MWV4Ij48ZGl2IGRpcj0ibHRyIj5Cb2IsPGRpdj48YnI-PC9kaXY-PGRpdj5DYW4gd2Ugc2NoZWR1bGUgdGhlIGhhdWwtb3V0IGZvciBUaHVyc2RheT88L2Rpdj48ZGl2Pjxicj48L2Rpdj48ZGl2PkphbmU8L2Rpdj48L2Rpdj48L2Jsb2NrcXVvdGU-PC9kaXY-Cg=="
+            }
+          }
+        ]
+      },
+      {
+        "partId": "1",
+        "mimeType": "application/pdf",
+        "filename": "Survey Report.pdf",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/pdf; name=\"Survey Report.pdf\""
+          },
+          {
+            "name": "Content-Disposition",
+            "value": "attachment; filename=\"Survey Report.pdf\""
+          },
+          {
+            "name": "Content-Transfer-Encoding",
+            "value": "base64"
+          }
+        ],
+        "body": {
+          "attachmentId": "ANGjdJ8exampleAttachmentId",
+          "size": 40960
+        }
+      }
+    ]
+  }
+}
