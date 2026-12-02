@@ -15,10 +15,14 @@ import (
 // "Testing" status lose consent after 7 days.
 var ErrReauth = errors.New("Gmail authorization expired or was revoked: run `mailbroker auth` again")
 
+// retryBaseDelay is the first backoff delay; it doubles on each retry.
+// Tests shorten it.
+var retryBaseDelay = 500 * time.Millisecond
+
 // call runs fn, retrying with exponential backoff when Gmail reports a rate
 // limit (per-user quota is 6,000 units/minute; a metadata get costs 5).
 func call(ctx context.Context, fn func() error) error {
-	delay := 500 * time.Millisecond
+	delay := retryBaseDelay
 	for attempt := 0; ; attempt++ {
 		err := fn()
 		if err == nil {
