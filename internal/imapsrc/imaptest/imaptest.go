@@ -17,7 +17,6 @@ import (
 	"math/big"
 	"net"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -78,11 +77,10 @@ func NewServer(t testing.TB, o Options) *Server {
 	mem := imapmemserver.New()
 	user := imapmemserver.NewUser(o.Username, o.Password)
 	mem.AddUser(user)
+	// imapmemserver.NewUser starts with no mailboxes at all, INBOX included.
 	for _, b := range o.Mailboxes {
-		if !strings.EqualFold(b.Name, "INBOX") {
-			if err := user.Create(b.Name, nil); err != nil {
-				t.Fatal(err)
-			}
+		if err := user.Create(b.Name, nil); err != nil {
+			t.Fatal(err)
 		}
 	}
 	srv := imapserver.New(&imapserver.Options{

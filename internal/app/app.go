@@ -54,9 +54,9 @@ type Config struct {
 	// GmailOptions are appended to every Gmail client's options. Tests point
 	// them at a fake Gmail server with option.WithEndpoint.
 	GmailOptions []option.ClientOption
-	// IMAPTLSConfig is used when the admin tests an IMAP account's
-	// connection. Nil means the system roots; tests pass one that trusts
-	// their in-process IMAP server.
+	// IMAPTLSConfig is used for every IMAP connection: syncing an IMAP
+	// account and the admin's connection test. Nil means the system roots;
+	// tests pass one that trusts their in-process IMAP server.
 	IMAPTLSConfig *tls.Config
 	// SyncInterval is the history poll interval; zero means
 	// mbsync.DefaultInterval.
@@ -135,7 +135,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 			}
 			return gmailsrc.NewSource(c), nil
 		case mailsrc.ProviderIMAP:
-			return imapSource(ctx, st, cfg.Secrets, acct)
+			return imapSource(ctx, st, cfg.Secrets, acct, cfg.IMAPTLSConfig)
 		default:
 			return nil, fmt.Errorf("mail provider %q is not supported", acct.Provider)
 		}
