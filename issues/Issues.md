@@ -318,6 +318,6 @@ M2, M3 and M4 depend only on M1, so they can run in parallel with each other onc
 | **M2: Web admin** | Passkey-protected UI where you manage accounts, groups, keys and settings | 0007–0012 |
 | **M3: Sync engine** | Keep the encrypted store current with group mail and thread status | 0013–0016, 0025 |
 | **M4: Agent API** | Group-scoped, read-mostly MCP and REST tools for agents | 0017–0020 |
-| **M5: Ship** | Remove the prototype, package as a service, end-to-end test, docs | 0021–0024 |
+| **M5: Ship** | Remove the prototype, package as a service, end-to-end test, docs | 0021–0024, 0026, 0027 |
 
 Coordinate on shared contracts. 0001 owns the database schema. If another issue needs a table or column, add a migration in `internal/store` rather than creating tables elsewhere.
