@@ -68,6 +68,9 @@ type Admin struct {
 	groupSync GroupSync // set by SetGroupSync (groups.go)
 	origin    string
 	agentURL  string // http://localhost:<AgentPort>
+	port      int    // the admin port
+	agentPort int
+	newKeys   createdKeys // keys created but not yet shown (keys.go)
 	now       func() time.Time
 	csrf      string // this process's CSRF token (see csrfToken)
 	pages     *pageSet
@@ -90,10 +93,12 @@ func New(ctx context.Context, cfg Config) (*Admin, error) {
 		return nil, fmt.Errorf("admin: the admin and agent ports must differ (both %d)", cfg.Port)
 	}
 	a := &Admin{
-		store:    cfg.Store,
-		origin:   fmt.Sprintf("http://localhost:%d", cfg.Port),
-		agentURL: fmt.Sprintf("http://localhost:%d", cfg.AgentPort),
-		now:      cfg.Now,
+		store:     cfg.Store,
+		origin:    fmt.Sprintf("http://localhost:%d", cfg.Port),
+		agentURL:  fmt.Sprintf("http://localhost:%d", cfg.AgentPort),
+		port:      cfg.Port,
+		agentPort: cfg.AgentPort,
+		now:       cfg.Now,
 	}
 	if a.now == nil {
 		a.now = time.Now

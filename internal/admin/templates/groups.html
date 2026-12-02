@@ -6,7 +6,8 @@
 
 {{define "group-list"}}
 <h1>Groups</h1>
-<p class="sub">A group is a set of senders, by address or by domain (a domain also covers its subdomains). MailBroker stores only mail that involves a group member, and agents see only the groups their key allows.</p>
+<p class="sub">A group is a set of people you get mail from, such as everyone on one project. MailBroker keeps only mail to or from a group's members. Each agent key sees only the groups you pick for it.</p>
+{{template "no-account" .}}
 <p><a href="/admin/groups/new">New group</a></p>
 {{if .Data.Groups}}
 <table>
@@ -24,23 +25,31 @@
   </tbody>
 </table>
 {{else}}
-<p class="sub">No groups yet.</p>
+<p class="sub" data-empty>No groups yet. Click <a href="/admin/groups/new">New group</a>, give it a name, and list the people's addresses or domains.</p>
 {{end}}
 {{end}}
 
 {{define "group-edit"}}
 {{with .Data.Form}}<h1>{{if .ID}}{{.Name}}{{else}}New group{{end}}</h1>{{end}}
 <p class="sub"><a href="/admin/groups">All groups</a></p>
+{{template "no-account" .}}
 {{if .Data.Errors}}<ul class="flash err">{{range .Data.Errors}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if .Data.Pending}}<p class="flash" data-pending>{{.Data.Pending}} saved {{if eq .Data.Pending 1}}change is{{else}}changes are{{end}} waiting to be applied to stored mail.</p>{{end}}
 <form method="post" action="/admin/groups{{with .Data.Form.ID}}/{{.}}{{end}}" class="stack">
   {{template "csrf" .}}
   {{with .Data.Form}}
   <label>Name <input name="name" required maxlength="80" placeholder="e.g. Boat Project" value="{{.Name}}"></label>
-  <label>Members, one per line: an address (ann@boat.com) or a whole domain (boat.com)
-    <textarea name="members" rows="10" spellcheck="false" autocomplete="off">{{.Members}}</textarea></label>
-  <label>Start date: mail from this date on is synced <input type="date" name="start_date" required value="{{.StartDate}}"></label>
-  <label>Deadline: business days to reply before a thread is overdue <input type="number" name="deadline" required min="0" max="260" value="{{.Deadline}}"></label>
+  <label>Members, one per line
+    <textarea name="members" rows="10" spellcheck="false" autocomplete="off" placeholder="ann@boat.com&#10;boat.com">{{.Members}}</textarea></label>
+  <ul class="help" data-help="members">
+    <li>An address, like <code>ann@boat.com</code>, matches only that address.</li>
+    <li>A domain, like <code>boat.com</code> or <code>@boat.com</code>, matches everyone at boat.com. It also matches its subdomains, like <code>ann@mail.boat.com</code>. It doesn't match other names that end the same way, like <code>notboat.com</code>.</li>
+    <li>Mail counts if a member is in From, To or Cc.</li>
+  </ul>
+  <label>Start date <input type="date" name="start_date" required value="{{.StartDate}}"></label>
+  <p class="help" data-help="start">MailBroker copies matching mail from this date on (a backfill), then keeps it up to date. Earlier mail is left out. New groups start 90 days back. An earlier date makes the first sync longer.</p>
+  <label>Deadline in business days <input type="number" name="deadline" required min="0" max="260" value="{{.Deadline}}"></label>
+  <p class="help" data-help="deadline">How long you have to reply before a thread is overdue. For example, 1 means by the same time on the next business day. Business days are Monday to Friday in your time zone, minus your holidays. Set those in <a href="/admin/settings">Settings</a>.</p>
   <button>{{if .ID}}Save group{{else}}Create group{{end}}</button>
   {{end}}
 </form>
@@ -63,3 +72,8 @@
   </form>
 </section>
 {{end}}
+
+{{/* no-account: a pointer to Accounts while no Gmail account is connected. */}}
+{{define "no-account"}}
+{{- if .Data.NoAccount}}<p class="flash" data-no-account>Connect Gmail first, on the <a href="/admin/accounts">Accounts</a> page. You can create groups now, but they find no mail until an account is connected.</p>{{end}}
+{{- end}}

@@ -48,14 +48,16 @@ The web admin has **no login**: no password, passkey or setup code. MailBroker d
 
 There's no API key for Gmail. Service accounts and API keys can't reach a personal `@gmail.com` mailbox, so access goes through OAuth user consent. Background: [docs/gmail-api-go.md](docs/gmail-api-go.md).
 
-1. Go to <https://console.cloud.google.com/> and create a project, e.g. "MailBroker". No billing account is needed.
-2. **APIs & Services → Library:** enable **Gmail API**.
-3. **Google Auth Platform → Branding:** set an app name and a support email.
-4. **Audience:** choose **External** (the only option for a personal account), and add your Gmail address under **Test users**.
-5. **Data Access:** add `https://www.googleapis.com/auth/gmail.readonly`.
-6. **Clients → Create client → Desktop app.** Download the JSON and save it as `~/Library/Application Support/MailBroker/credentials.json` (or set `credentials_file` in the config). A Desktop-app client accepts the `http://localhost:<admin port>/admin/accounts/callback` redirect MailBroker uses, so there's no redirect URI to register.
+The web admin's Accounts page shows these same steps, with links. On each console page, check that your project is selected at the top.
 
-Without the credentials file, `serve` still runs, but the Accounts page can't connect Gmail. Restart `serve` after you add it.
+1. Use a project you already have, or [create one](https://console.cloud.google.com/projectcreate), e.g. "MailBroker". No billing account is needed.
+2. [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com): click **Enable**. Skip this if it's already enabled.
+3. [Google Auth Platform overview](https://console.cloud.google.com/auth/overview): if it shows **Get started**, click it, set an app name and your email, and choose **External** (the only option for a personal account). [Branding](https://console.cloud.google.com/auth/branding) is where you change the name later. In older menus this is **APIs & Services → OAuth consent screen**; typing "Google Auth Platform" in the console's search bar also finds it.
+4. [Audience](https://console.cloud.google.com/auth/audience): add your Gmail address under **Test users** (or publish the app; see below).
+5. [Data Access](https://console.cloud.google.com/auth/scopes): add `https://www.googleapis.com/auth/gmail.readonly`.
+6. [Clients](https://console.cloud.google.com/auth/clients): reuse an existing **Desktop** client, or click **Create client → Desktop app**. A **Web application** client won't work. In older menus this is **APIs & Services → Credentials**. Download the JSON and save it as `~/Library/Application Support/MailBroker/credentials.json` (or set `credentials_file` in the config). A Desktop-app client accepts the `http://localhost:<admin port>/admin/accounts/callback` redirect MailBroker uses, so there's no redirect URI to register.
+
+Without the credentials file, `serve` still runs, but the Accounts page can't connect Gmail. Once you save the file, click **Check again** on the Accounts page; there's no need to restart `serve`.
 
 When you connect, Google shows *"Google hasn't verified this app"*. That's expected for a personal app: click **Advanced → Go to MailBroker**.
 
@@ -155,11 +157,11 @@ mailbroker version
 
 ## 4. First run
 
-1. Open **<http://localhost:8026/>** (it redirects to `/admin/`). Use `localhost`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin. There's nothing to sign in to.
+1. Open **<http://localhost:8026/>** (it redirects to `/admin/`). Use `localhost`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin. There's nothing to sign in to. Until setup is done, the home page is a checklist of the steps below, each marked done or to do; after that it shows a short status summary.
 2. **Accounts:** click **Connect Gmail** and approve the `gmail.readonly` consent in Google.
 3. **Groups:** create a group, e.g. "Boat Project". Add its members as email addresses or domains (a domain also matches its subdomains), a start date (how far back to sync, 90 days by default) and a reply deadline in business days. MailBroker backfills the group's mail, and keeps it current every `sync_interval`.
 4. **Settings:** set your time zone and holidays, which the business-day deadlines use.
-5. **Agent keys:** create a key, name it after the agent, and choose the groups it may see. The key (`mb_…`) is **shown once**, with ready-to-paste setup for Claude Code, Codex and OpenCode. You can change its groups or revoke it later.
+5. **Agent keys:** create a key, name it after the agent, and choose the groups it may see. The key (`mb_…`) is **shown once**, with ready-to-paste setup for Claude Code, Codex and OpenCode over HTTP and stdio, the sandbox rules, and an example scheduled prompt. Reloading that page doesn't make a second key. You can change its groups or revoke it later.
 6. **Threads** lists threads by group and status, where you can dismiss one (no reply needed) or undo a dismissal. **Audit log** shows every agent call and admin change.
 
 ## 5. Connect an agent

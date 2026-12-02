@@ -38,8 +38,18 @@ func (b *browser) createKey(name string, groups ...int64) (string, resp) {
 	for _, g := range groups {
 		form.Add("group", strconv.FormatInt(g, 10))
 	}
-	r := b.postForm("/admin/keys", form)
-	wantStatus(b.e.t, "create key", r, http.StatusOK)
+	post := b.postForm("/admin/keys", form)
+	wantStatus(b.e.t, "create key", post, http.StatusSeeOther)
+	loc := post.header.Get("Location")
+	if !strings.HasPrefix(loc, "/admin/keys?created=") {
+		b.e.t.Fatalf("create key redirects to %q", loc)
+	}
+	b.createdURL = loc
+	r := b.get(loc)
+	wantStatus(b.e.t, "created key page", r, http.StatusOK)
+	if r.header.Get("Cache-Control") != "no-store" {
+		b.e.t.Error("the created-key page may be cached")
+	}
 	m := newTokenRe.FindSubmatch(r.body)
 	if m == nil {
 		b.e.t.Fatalf("create key: no token on the page:\n%s", r.body)
@@ -81,20 +91,41 @@ func TestCreateKeyShowsTokenOnceAndStoresHash(t *testing.T) {
 
 	body := html.UnescapeString(string(r.body))
 	for _, want := range []string{
-		`claude mcp add --transport http mailbroker http://localhost:8786/mcp --header "Authorization: Bearer ` + token + `"`,
+		"claude mcp add --transport http mailbroker http://localhost:8786/mcp \\\n  --header \"Authorization: Bearer " + token + `"`,
+		"claude mcp add mailbroker --env MAILBROKER_KEY=" + token + " -- \\\n  \"$HOME/Library/Application Support/MailBroker/bin/mailbroker\" mcp -port 8786",
+		"codex mcp add mailbroker --env MAILBROKER_KEY=" + token + " -- \\\n  \"$HOME/Library/Application Support/MailBroker/bin/mailbroker\" mcp -port 8786",
 		"[mcp_servers.mailbroker]\nurl = \"http://localhost:8786/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + token + "\" }",
 		`"type": "remote",`,
 		`"url": "http://localhost:8786/mcp",`,
 		`"Authorization": "Bearer ` + token + `"`,
+		`"type": "local",`,
+		`/Library/Application Support/MailBroker/bin/mailbroker", "mcp", "-port", "8786"]`,
+		`"MAILBROKER_KEY": "` + token + `"`,
 		"Groups: Boat Project",
+		// The sandbox rule names both ports, and the scheduled prompt.
+		"<code>localhost:8786</code>", "<code>localhost:8787</code>",
+		"~/Library/Application Support/MailBroker/",
+		"reconnecting at http://localhost:8787/admin/accounts",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("create response lacks %q", want)
+			t.Errorf("created-key page lacks %q", want)
 		}
 	}
-	if strings.Count(body, token) != 4 { // the key field and three snippets
-		t.Errorf("token appears %d times, want 4", strings.Count(body, token))
+	if n := strings.Count(body, token); n != 7 { // the key field and six snippets
+		t.Errorf("token appears %d times, want 7", n)
 	}
+
+	// Reloading the created-key page neither shows the key again nor
+	// creates another one.
+	reload := b.get(b.createdURL)
+	wantStatus(t, "reload created-key page", reload, http.StatusOK)
+	if strings.Contains(string(reload.body), token) || strings.Contains(string(reload.body), "data-new-token") {
+		t.Error("reload shows the token again")
+	}
+	if !strings.Contains(string(reload.body), "data-key-gone") {
+		t.Error("reload doesn't say the key was already shown")
+	}
+	e.onlyKey() // still exactly one key
 
 	// Shown once: the page never shows it again.
 	again := b.get("/admin/keys")

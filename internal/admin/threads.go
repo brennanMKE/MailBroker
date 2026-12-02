@@ -94,6 +94,7 @@ type threadsData struct {
 	Status    string
 	Rows      []threadRow
 	Truncated bool
+	NoAccount bool // no Gmail account is connected
 }
 
 type messageView struct {
@@ -153,6 +154,12 @@ func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
 		a.pageError(w, "list groups", err)
 		return
 	}
+	n, err := a.liveAccounts(ctx)
+	if err != nil {
+		a.pageError(w, "list accounts", err)
+		return
+	}
+	d.NoAccount = n == 0
 	filter := store.StatusFilter{Scope: store.AllGroups, Limit: threadListLimit + 1}
 	if g := q.Get("group"); g != "" {
 		id, perr := strconv.ParseInt(g, 10, 64)

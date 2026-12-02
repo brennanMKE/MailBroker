@@ -1,7 +1,40 @@
 {{define "content"}}
+{{with .Data}}
+{{if .Setup}}
+<h1>Set up MailBroker</h1>
+<p class="sub">MailBroker copies mail from the people you choose out of Gmail, and lets your AI agents ask about it. Agents never get your Gmail password or any other mail. Do these steps in order.</p>
+<ol class="checklist">
+  {{range $i, $s := .Steps}}
+  <li class="{{if .Done}}done{{else}}todo{{end}}" data-step="{{.ID}}" data-done="{{.Done}}">
+    <span class="mark" aria-hidden="true">{{if .Done}}✓{{else}}{{add $i 1}}{{end}}</span>
+    <div>
+      <b>{{.Title}}</b>{{if .Optional}} <span class="muted">(optional)</span>{{end}}
+      <span class="state">{{if .Done}}Done{{else}}To do{{end}}</span>
+      <p>{{.Help}}</p>
+      <a href="{{.Link}}"{{if and (not .Done) (eq (add $i 1) $.Data.Next)}} class="next"{{end}}>{{.LinkText}}</a>
+    </div>
+  </li>
+  {{end}}
+</ol>
+{{else}}
 <h1>MailBroker</h1>
-<p class="sub">Choose a section.</p>
-<ul class="tiles">
-  {{range .Nav}}<li><a href="{{.Path}}">{{.Label}}</a></li>{{end}}
-</ul>
+<p class="sub">Everything is set up. Here is how things stand. <a href="/admin/?setup=1">Show the setup checklist</a></p>
+<h2>Accounts</h2>
+<table data-summary="accounts">
+  <thead><tr><th>Account</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Accounts}}<tr><td>{{.Email}}</td><td><span{{if .Problem}} class="err"{{end}}>{{.State}}</span>{{if .Problem}} · <a href="/admin/accounts">Reconnect</a>{{end}}</td></tr>{{end}}
+  </tbody>
+</table>
+{{with .LastSync}}<p class="status" data-last-sync>Last change synced from Gmail: {{fmtTime .}}</p>{{end}}
+<h2>Groups</h2>
+<table data-summary="groups">
+  <thead><tr><th>Group</th><th>Needs reply</th><th>Overdue</th></tr></thead>
+  <tbody>
+  {{range .Groups}}<tr data-group="{{.ID}}"><td><a href="/admin/threads?group={{.ID}}">{{.Name}}</a></td><td>{{.NeedsReply}}</td><td>{{if .Overdue}}<span class="err">{{.Overdue}}</span>{{else}}0{{end}}</td></tr>{{end}}
+  </tbody>
+</table>
+{{if not .ZoneSet}}<p class="sub">Optional: <a href="/admin/settings">set your time zone and holidays</a> so deadlines skip your days off.</p>{{end}}
+{{end}}
+{{end}}
 {{end}}

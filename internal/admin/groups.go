@@ -117,6 +117,24 @@ type groupsData struct {
 	Group  store.Group
 	Purge  int // threads only in this group
 	Shared int // threads also in other groups
+	// NoAccount is set while no Gmail account is connected, so there is no
+	// mail for a group to find yet.
+	NoAccount bool
+}
+
+// liveAccounts counts the Gmail accounts that aren't disconnected.
+func (a *Admin) liveAccounts(ctx context.Context) (int, error) {
+	accts, err := a.store.ListAccounts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, ac := range accts {
+		if ac.State != store.AccountDisconnected {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func groupPath(id int64) string { return Prefix + "/groups/" + strconv.FormatInt(id, 10) }
@@ -153,6 +171,11 @@ func (a *Admin) renderGroups(w http.ResponseWriter, r *http.Request, status int,
 	}
 	if v.Flash == "" {
 		v.Flash = groupsFlash(r)
+	}
+	if n, err := a.liveAccounts(r.Context()); err == nil {
+		d.NoAccount = n == 0
+	} else {
+		log.Printf("admin: groups: list accounts: %v", err)
 	}
 	v.Data = d
 	a.render(w, r, status, "groups.html", v)

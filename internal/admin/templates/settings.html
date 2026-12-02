@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>Settings</h1>
-<p class="sub">Reply deadlines count business days: Monday to Friday in this time zone, minus the holidays below. Changing either recomputes every thread's deadline.</p>
+<p class="sub">Reply deadlines count business days. A business day is Monday to Friday in your time zone, minus the holidays below. Changing either one updates every thread's deadline.</p>
 
 <h2>Time zone</h2>
 <form method="post" action="/admin/settings/timezone">
@@ -11,7 +11,13 @@
   <datalist id="zones">{{range .Data.Zones}}<option value="{{.}}">{{end}}</datalist>
   <button>Save time zone</button>
 </form>
-{{if .Data.UsingDefault}}<p class="status">Not set yet, so the server's own zone ({{.Data.SystemZone}}) is used.</p>{{end}}
+{{if .Data.UsingDefault}}<p class="status" data-tz-default>Not set, so this Mac's own zone ({{.Data.SystemZone}}) is used. It follows the Mac if its zone changes.</p>
+{{else}}
+<form method="post" action="/admin/settings/timezone/reset">
+  {{template "csrf" .}}
+  <button class="secondary">Use this Mac's time zone ({{.Data.SystemZone}})</button>
+</form>
+{{end}}
 
 <h2>Holidays</h2>
 {{if .Data.Holidays}}
@@ -35,7 +41,7 @@
   </tbody>
 </table>
 {{else}}
-<p class="status">No holidays yet. Weekends are never business days.</p>
+<p class="status" data-empty>No holidays yet. Weekends are never business days. Add the days you don't work, such as public holidays, so they don't count toward deadlines.</p>
 {{end}}
 
 <form method="post" action="/admin/settings/holidays">

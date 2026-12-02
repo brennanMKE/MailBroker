@@ -5,7 +5,7 @@ How to connect Claude Code, Codex and OpenCode to MailBroker, over HTTP or stdio
 You need:
 
 - `mailbroker serve` running (the launchd service from `make install`, or by hand). Both transports need it.
-- An agent key (`mb_…`) from **Agent keys** at <http://localhost:8026/admin/keys>, scoped to the groups this agent may see. The key is shown once, with snippets for all three tools already filled in.
+- An agent key (`mb_…`) from **Agent keys** at <http://localhost:8026/admin/keys>, scoped to the groups this agent may see. The key is shown once, with the HTTP and stdio snippets below for all three tools already filled in (with your agent port, and the stdio path under your home folder).
 - The agent port. It's 8025 unless you changed `port` in the config or `PORT` at install. The examples below use 8025.
 
 Two transports:

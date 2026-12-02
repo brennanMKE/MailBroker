@@ -35,6 +35,7 @@ type pageSet struct {
 }
 
 var templateFuncs = template.FuncMap{
+	"add": func(a, b int) int { return a + b },
 	"fmtTime": func(t any) string {
 		switch v := t.(type) {
 		case time.Time:

@@ -26,6 +26,7 @@ func init() {
 	registerRoutes(func(a *Admin, rt *Router) {
 		rt.Page("GET "+Prefix+"/settings", a.settingsPage)
 		rt.Action("POST "+Prefix+"/settings/timezone", a.setTimeZone)
+		rt.Action("POST "+Prefix+"/settings/timezone/reset", a.resetTimeZone)
 		rt.Action("POST "+Prefix+"/settings/holidays", a.addHoliday)
 		rt.Action("POST "+Prefix+"/settings/holidays/remove", a.removeHoliday)
 	})
@@ -51,6 +52,7 @@ type holidayRow struct {
 // settingsNotices are the flash messages a redirect after a change can show.
 var settingsNotices = map[string]string{
 	"timezone": "Time zone saved. Thread deadlines were recomputed.",
+	"tzreset":  "Time zone reset to this Mac's own. Thread deadlines were recomputed.",
 	"added":    "Holiday saved. Thread deadlines were recomputed.",
 	"removed":  "Holiday removed. Thread deadlines were recomputed.",
 }
@@ -98,6 +100,16 @@ func (a *Admin) setTimeZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.settingsChanged(w, r, "settings.timezone", map[string]string{"timezone": name}, "timezone")
+}
+
+// resetTimeZone removes the saved time zone, so the server's own zone is
+// used again, and follows it if the Mac's zone changes later.
+func (a *Admin) resetTimeZone(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.ClearTimeZone(r.Context()); err != nil {
+		writeServerError(w, "clear time zone", err)
+		return
+	}
+	a.settingsChanged(w, r, "settings.timezone.reset", map[string]string{"system": systemZone()}, "tzreset")
 }
 
 func (a *Admin) addHoliday(w http.ResponseWriter, r *http.Request) {

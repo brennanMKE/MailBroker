@@ -27,6 +27,18 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
+// DeleteSetting removes a setting. Removing one that isn't set is not an error.
+func (s *Store) DeleteSetting(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
+// ClearTimeZone removes the configured time zone, so the server's own zone
+// is used again (TimeZone returns "").
+func (s *Store) ClearTimeZone(ctx context.Context) error {
+	return s.DeleteSetting(ctx, SettingTimeZone)
+}
+
 // TimeZone returns the configured IANA time zone name, or "" if unset.
 func (s *Store) TimeZone(ctx context.Context) (string, error) {
 	v, err := s.GetSetting(ctx, SettingTimeZone)
@@ -193,4 +205,16 @@ func (s *Store) ListAudit(ctx context.Context, beforeID int64, limit int) ([]Aud
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// LastAgentCall returns the time of the newest agent entry in the audit log.
+// ok is false when no agent has made a call yet.
+func (s *Store) LastAgentCall(ctx context.Context) (at time.Time, ok bool, err error) {
+	var ms sql.NullInt64
+	err = s.db.QueryRowContext(ctx,
+		`SELECT MAX(at) FROM audit_log WHERE actor_kind = ?`, string(ActorAgent)).Scan(&ms)
+	if err != nil || !ms.Valid {
+		return time.Time{}, false, err
+	}
+	return fromMillis(ms.Int64), true, nil
 }

@@ -65,7 +65,27 @@ td.when { white-space: nowrap; color: var(--muted); font-variant-numeric: tabula
 .flash.err { background: #b3261e1a; }
 .status { margin: 0; color: var(--muted); min-height: 1.5em; }
 
-ol.steps { padding-left: 1.4rem; margin: 0 0 1rem; line-height: 1.6; }
-ol.steps li { margin-bottom: .35rem; }
+ol.steps, ul.steps { padding-left: 1.4rem; margin: 0 0 1rem; line-height: 1.6; }
+ol.steps li, ul.steps li { margin-bottom: .35rem; }
 ol.steps ul { margin: .25rem 0; padding-left: 1.2rem; }
 ol.steps pre { margin: .35rem 0; padding: .4rem .6rem; background: #8881; border-radius: 6px; overflow-x: auto; }
+.muted { color: var(--muted); }
+.help { color: var(--muted); font-size: .9rem; margin: 0; }
+ul.help { padding-left: 1.2rem; }
+
+/* Home: the getting-started checklist. */
+ol.checklist { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .6rem; }
+ol.checklist li { display: flex; gap: .9rem; align-items: flex-start; padding: .8rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--amber); border-radius: 8px; background: var(--card); }
+ol.checklist li.done { border-left-color: var(--sage); }
+ol.checklist li.done b { color: var(--muted); }
+ol.checklist p { margin: .2rem 0 .4rem; color: var(--muted); }
+ol.checklist .mark { flex: none; width: 1.8rem; height: 1.8rem; border-radius: 50%; display: grid; place-items: center; font-weight: 600; border: 2px solid var(--amber); }
+ol.checklist li.done .mark { background: var(--sage); border-color: var(--sage); color: var(--teal); }
+ol.checklist .state { margin-left: .5rem; font-size: .8rem; color: var(--muted); }
+ol.checklist a.next { display: inline-block; background: var(--amber); color: var(--teal); font-weight: 600; text-decoration: none; padding: .25rem .8rem; border-radius: 6px; }
+
+/* Agent keys: per-tool setup snippets. */
+details.setup { border-top: 1px solid var(--line); padding: .5rem 0; }
+details.setup summary { cursor: pointer; font-weight: 600; }
+details.setup h4 { margin: .8rem 0 .2rem; }
+details.setup textarea, textarea[data-prompt] { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }
