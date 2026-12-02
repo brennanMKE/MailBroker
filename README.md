@@ -1,6 +1,6 @@
 # MailBroker
 
-![MailBroker: only mail from approved senders passes through](docs/images/readme-hero.png)
+![MailBroker: mail sorted into groups, with the threads that need a reply raised and tagged](docs/images/readme-hero.png)
 
 A localhost gateway that lets AI agents ask one question of your Gmail: **"Did I get mail from these senders?"** It reports sender, subject, time, unread state and a Gmail link, only for addresses and domains you list. It can't read message bodies, send, delete or change anything.
 
