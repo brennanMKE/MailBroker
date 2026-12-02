@@ -104,13 +104,8 @@ func (a *Admin) homeData(ctx context.Context) (homeData, error) {
 		return d, err
 	}
 
-	// 1. The OAuth client file loads (the same loader as the Accounts page).
-	oauthOK := false
-	if a.gmail != nil {
-		_, err := a.gmail.oauth()
-		oauthOK = err == nil
-	}
-	// 2. An account that isn't disconnected.
+	// 1. An account that isn't disconnected. An IMAP account needs only an
+	// app password; the older Gmail API setup is reachable from Accounts.
 	haveAccount := false
 	for _, ac := range accts {
 		if ac.State != store.AccountDisconnected {
@@ -131,7 +126,7 @@ func (a *Admin) homeData(ctx context.Context) (homeData, error) {
 			return d, err
 		}
 	}
-	// 3. A group with at least one member (every group has a deadline).
+	// 2. A group with at least one member (every group has a deadline).
 	groupWithMembers := false
 	for _, g := range groups {
 		ms, err := a.store.ListMembers(ctx, g.ID)
@@ -143,7 +138,7 @@ func (a *Admin) homeData(ctx context.Context) (homeData, error) {
 			break
 		}
 	}
-	// 4. A key that isn't revoked and can see at least one group.
+	// 3. A key that isn't revoked and can see at least one group.
 	scopedKey := false
 	for _, k := range keys {
 		if !k.Revoked() && len(k.GroupIDs) > 0 {
@@ -153,11 +148,8 @@ func (a *Admin) homeData(ctx context.Context) (homeData, error) {
 	d.ZoneSet = zone != "" || len(holidays) > 0
 
 	d.Steps = []setupStep{
-		{ID: "oauth", Title: "Set up Google access",
-			Help: "Make a free Google OAuth client and save its credentials.json file. The Accounts page walks you through it.",
-			Link: Prefix + "/accounts", LinkText: "Open Accounts", Done: oauthOK},
-		{ID: "account", Title: "Connect a Gmail account",
-			Help: "Click Connect Gmail and approve read-only access. MailBroker can't send or delete mail.",
+		{ID: "account", Title: "Add a mail account",
+			Help: "Choose your provider (Gmail, iCloud, Fastmail, Yahoo or another), then enter your email address and an app password. MailBroker only reads mail: it never changes, deletes or sends it.",
 			Link: Prefix + "/accounts", LinkText: "Open Accounts", Done: haveAccount},
 		{ID: "group", Title: "Create a group",
 			Help: "A group is a set of people, such as everyone on one project. Add their addresses or domains and a reply deadline.",

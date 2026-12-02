@@ -1,26 +1,60 @@
 {{define "content"}}
 {{with .Data}}
 <h1>Accounts</h1>
-<p class="sub">The Gmail accounts MailBroker reads, with read-only access. Tokens are kept in the macOS Keychain.</p>
-{{if not .Configured}}
-{{if .CredentialsError}}<p class="flash err">MailBroker found a Google OAuth client file but couldn't use it: {{.CredentialsError}}</p>{{end}}
-{{template "gmailSetup" .}}
-<form method="get" action="/admin/accounts"><button>Check again</button></form>
-{{end}}
+<p class="sub">The mail accounts MailBroker reads. Add one with your email address and an app password: no Google Cloud project or other setup is needed.</p>
+<p class="help" data-readonly-note><b>Read-only comes from MailBroker, not from the app password.</b> MailBroker opens mailboxes read-only and never changes, moves, deletes or sends mail; its own code enforces that. An app password itself is <b>not limited</b>: anyone who has it can read, change, delete and send your mail. MailBroker keeps it only in the macOS Keychain and never shows it again. If you think it leaked, revoke it at your provider and enter a new one here.</p>
 {{if .Accounts}}
 <table>
   <thead><tr><th>Account</th><th>State</th><th>Added</th><th></th></tr></thead>
   <tbody>
   {{range .Accounts}}
-    <tr>
-      <td>{{.Email}}</td>
+    <tr data-account="{{.ID}}">
+      <td>{{.Email}}<br><small class="muted">{{.ProviderLabel}}</small></td>
       <td>
         <span{{if .Problem}} class="err"{{end}}>{{.StateLabel}}</span>
         {{with .LastError}}<br><small class="err">{{.}}</small>{{end}}
       </td>
       <td class="when">{{fmtTime .CreatedAt}}</td>
       <td>
-        {{if $.Data.Configured}}
+        {{if .IsIMAP}}
+        {{if $.Data.IMAP}}
+        {{if ne .State "connected"}}
+        <form method="post" action="/admin/accounts/{{.ID}}/imap" data-reconnect>
+          {{template "csrf" $}}
+          <label>New app password <input type="password" name="password" autocomplete="new-password" required></label>
+          <button>Reconnect</button>
+        </form>
+        {{end}}
+        {{if ne .State "disconnected"}}
+        <form method="post" action="/admin/accounts/{{.ID}}/check">
+          {{template "csrf" $}}
+          <button class="secondary">Check</button>
+        </form>
+        <form method="post" action="/admin/accounts/{{.ID}}/disconnect">
+          {{template "csrf" $}}
+          <button class="secondary">Disconnect</button>
+        </form>
+        {{end}}
+        <details class="edit">
+          <summary>Edit</summary>
+          <form method="post" action="/admin/accounts/{{.ID}}/imap" class="stack" data-edit>
+            {{template "csrf" $}}
+            <label>IMAP server <input name="host" value="{{.IMAP.Host}}" required></label>
+            <label>Port <input name="port" value="{{.IMAP.Port}}" inputmode="numeric"></label>
+            <label>Security
+              <select name="tls">
+                <option value="tls"{{if eq .IMAP.TLS "tls"}} selected{{end}}>TLS (usually port 993)</option>
+                <option value="starttls"{{if eq .IMAP.TLS "starttls"}} selected{{end}}>STARTTLS (usually port 143)</option>
+              </select>
+            </label>
+            <label>Username <input name="username" value="{{.IMAP.Username}}"></label>
+            <label>New app password <input type="password" name="password" autocomplete="new-password" placeholder="Leave empty to keep the saved one"></label>
+            <p class="help">The saved app password is never shown. MailBroker tests the connection before saving anything.</p>
+            <div><button>Test and save</button></div>
+          </form>
+        </details>
+        {{end}}
+        {{else if $.Data.Configured}}
         {{if ne .State "connected"}}
         <form action="/admin/accounts/connect" data-json-redirect>
           <input type="hidden" name="email" value="{{.Email}}">
@@ -45,25 +79,90 @@
   </tbody>
 </table>
 {{else}}
-<p data-empty>No accounts are connected yet. {{if .Configured}}Click <b>Connect Gmail</b> below.{{else}}Do the setup steps above first, then connect your Gmail here.{{end}}</p>
+<p data-empty>No accounts are connected yet. {{if .IMAP}}Choose your provider below and add your account with an app password.{{else if .Configured}}Click <b>Connect Gmail</b> below.{{else}}Do the setup steps below first, then connect your Gmail here.{{end}}</p>
 {{end}}
-{{if .Configured}}
-<h2>Connect an account</h2>
-<p class="sub">Google asks you to choose an account and approve read-only access, then sends you back here.</p>
-<form action="/admin/accounts/connect" data-json-redirect>
-  <button>Connect Gmail</button>
-  <span class="status" data-status role="status"></span>
-</form>
-{{if .Configured}}
-<details class="setup">
-  <summary>Google setup steps (to change the Google Cloud project or OAuth client)</summary>
+
+{{if .IMAP}}
+<h2 id="add">Add an account</h2>
+<p class="sub">Choose your provider. MailBroker signs in over IMAP with an app password, a separate password you make for MailBroker at your provider.</p>
+<nav class="chooser" data-presets>
+  {{range .Presets}}<a href="/admin/accounts?add={{.ID}}#add"{{if and $.Data.Chosen (eq .ID $.Data.Preset.ID)}} class="active" aria-current="true"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<p class="help" data-microsoft>{{.MicrosoftNote}}</p>
+{{if .Chosen}}
+{{template "imapForm" $}}
+{{end}}
+{{end}}
+
+{{/* The older Gmail API connection, always reachable. */}}
+<details class="gmail-api"{{if or .GmailAccounts .CredentialsError (not .IMAP)}} open{{end}}>
+  <summary><b>Gmail API (older setup)</b>: connect Gmail through your own Google Cloud project</summary>
+  <p class="sub">Existing Gmail API accounts keep working. For a new account, adding Gmail with an app password above is simpler.</p>
+  {{if .Configured}}
+  <p class="sub">Google asks you to choose an account and approve read-only access, then sends you back here.</p>
+  <form action="/admin/accounts/connect" data-json-redirect>
+    <button>Connect Gmail</button>
+    <span class="status" data-status role="status"></span>
+  </form>
+  <details class="setup">
+    <summary>Google setup steps (to change the Google Cloud project or OAuth client)</summary>
+    {{template "gmailSetup" .}}
+    <p class="sub">After replacing the file, connect again. Accounts connected with the old client need <b>Reconnect</b>.</p>
+  </details>
+  {{else}}
+  {{if .CredentialsError}}<p class="flash err">MailBroker found a Google OAuth client file but couldn't use it: {{.CredentialsError}}</p>{{end}}
   {{template "gmailSetup" .}}
-  <p class="sub">After replacing the file, connect again. Accounts connected with the old client need <b>Reconnect</b>.</p>
+  <form method="get" action="/admin/accounts"><button>Check again</button></form>
+  {{end}}
 </details>
 {{end}}
 {{end}}
-{{end}}
-{{end}}
+
+{{define "imapForm"}}
+{{- $d := .Data}}{{$p := $d.Preset}}
+<section class="card" data-preset="{{$p.ID}}">
+  <h3>{{$p.Name}}</h3>
+  <ol class="steps">
+    <li><b>Two-step verification.</b> {{$p.TwoStep}}</li>
+    <li><b>App password.</b> {{$p.Steps}}{{if $p.PasswordURL}} <a href="{{$p.PasswordURL}}" target="_blank" rel="noopener" data-password-link>Make an app password</a>{{end}}{{if $p.HelpURL}} · <a href="{{$p.HelpURL}}" target="_blank" rel="noopener" data-help-link>{{$p.Name}} help</a>{{end}}</li>
+    {{if $p.Host}}<li><b>Server.</b> MailBroker uses <code>{{$p.Host}}</code>, port {{$p.Port}}, with TLS.</li>{{end}}
+  </ol>
+  {{with $d.Test}}
+  <p class="flash{{if not .OK}} err{{end}}" data-test-result="{{if .OK}}ok{{else}}failed{{end}}">{{.Message}}</p>
+  {{if .OK}}<p class="help">Nothing was saved. For your safety the app password isn't sent back to this page: paste it again and click <b>Save account</b>.</p>{{end}}
+  {{end}}
+  <form method="post" action="/admin/accounts/imap" class="stack" data-imap-form>
+    {{template "csrf" .}}
+    <input type="hidden" name="preset" value="{{$p.ID}}">
+    <label>Email address <input type="email" name="email" value="{{$d.Form.Email}}" autocomplete="email" required></label>
+    {{if eq $p.ID "other"}}
+    <label>IMAP server <input name="host" value="{{$d.Form.Host}}" placeholder="imap.example.com" required></label>
+    <label>Security
+      <select name="tls">
+        <option value="tls"{{if ne $d.Form.TLS "starttls"}} selected{{end}}>TLS (usually port 993)</option>
+        <option value="starttls"{{if eq $d.Form.TLS "starttls"}} selected{{end}}>STARTTLS (usually port 143)</option>
+      </select>
+    </label>
+    <label>Port <input name="port" value="{{$d.Form.Port}}" inputmode="numeric" placeholder="993"></label>
+    <label>Username <input name="username" value="{{$d.Form.Username}}" placeholder="Leave empty to use the email address"></label>
+    {{if $p.UsernameHelp}}<p class="help">{{$p.UsernameHelp}}</p>{{end}}
+    {{else}}
+    <details{{if $d.Form.Username}} open{{end}}>
+      <summary>Username, if it isn't your email address</summary>
+      <label>Username <input name="username" value="{{$d.Form.Username}}" placeholder="Leave empty to use the email address"></label>
+      {{if $p.UsernameHelp}}<p class="help">{{$p.UsernameHelp}}</p>{{end}}
+    </details>
+    {{end}}
+    <label>App password <input type="password" name="password" autocomplete="new-password" required></label>
+    <p class="status" data-status role="status"></p>
+    <div class="buttons">
+      <button type="submit" formaction="/admin/accounts/imap/test" class="secondary" data-test-button>Test connection</button>
+      <button type="submit">Save account</button>
+    </div>
+    <p class="help">Both buttons sign in and list your mailboxes first. <b>Save account</b> saves only if that works, and stores the app password in the macOS Keychain.</p>
+  </form>
+</section>
+{{- end}}
 
 {{define "gmailSetup"}}
 <h2>Set up Gmail access</h2>

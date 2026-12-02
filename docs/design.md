@@ -15,7 +15,7 @@ Decided 2026-12-01. Gmail API background: [gmail-api-go.md](gmail-api-go.md).
 
 | Actor | Can | Cannot |
 |---|---|---|
-| You, in the web UI (admin port, unsandboxed) | Connect Gmail accounts; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
+| You, in the web UI (admin port, unsandboxed) | Add mail accounts (IMAP with an app password, or the older Gmail API); manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
 | Agent (API key, MCP or REST) | Read threads and messages in the groups its key allows; mark a thread "no reply needed" | Change groups, keys or settings; see other groups; reach Gmail; send |
 | MailBroker server | Sync from Gmail with the `gmail.readonly` scope | Send, modify or delete mail (no such scope) |
 
@@ -93,7 +93,7 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 - Served only on the admin port, with no login (see Trust boundary). Writes require a same-origin `Origin`.
 - Pages:
   - Home: a getting-started checklist computed from the store until setup is done, then a status summary.
-  - Accounts: connect or reconnect Gmail.
+  - Accounts: add an IMAP account with an email address and an app password (provider presets for Gmail, iCloud, Fastmail and Yahoo, or Other with host, port, TLS mode and username). "Test connection" signs in and lists the mailboxes before anything is saved. The password goes only to the Keychain; Edit can replace it but never shows it, and an account whose login fails shows "reconnect" with a field for a new one. Outlook.com and Microsoft 365 are not supported (Microsoft requires OAuth for IMAP). The older Gmail API connection stays available under "Gmail API (older setup)". The page also says where read-only comes from (below).
   - Groups: members, start date, deadline.
   - Agent keys: create, scope to groups, revoke. A key is shown once.
   - Settings: time zone and holidays.
@@ -112,6 +112,7 @@ MailBroker never changes, deletes or sends mail. Where that guarantee comes from
 - **IMAP:** MailBroker enforces it. An app password is **not limited**: it can read, change, delete and send mail, so a leaked app password is as strong as the account password for mail. The guarantee comes from MailBroker's code:
   - `internal/imapsrc` exposes only `Dial`, `Mailboxes`, `Examine`, `Search`, `Fetch`, `Close` and capability queries, and never hands out the underlying connection. The only commands it sends are `CAPABILITY`, `STARTTLS`, `AUTHENTICATE`/`LOGIN`, `LIST`, `EXAMINE` (never `SELECT`), `UID SEARCH`, `UID FETCH` with `BODY.PEEK[]` (never `BODY[]` or `RFC822`, so `\Seen` never changes) and `LOGOUT`. `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `CREATE` and `RENAME` are not reachable.
   - The agent API holds only the store. It imports no mail source, credentials or SMTP, so no tool or REST route reaches the mail server. `mark_no_reply_needed` changes only MailBroker's own thread status.
+  - The web admin's Accounts page says this where you add an account: read-only comes from MailBroker, and the app password itself is not limited (issue 0034). The admin's connection test uses only `Dial` and `Mailboxes`.
 - **Tests that hold the line:** `imapsrc` `TestAPIExposesOnlyReadOperations` (the exported API is a reviewed list), `TestReadOnlyCommands` (every command a whole sync sends, plain and Gmail-style, against an in-process server), `TestSyncLeavesFlagsUnchanged` and `TestFetchDoesNotSetSeen` (flags on the server before and after); `agentapi` `TestToolsHaveNoMailboxWrite`, `TestAgentAPIHasNoMailboxAccess` and `TestMarkNoReplyNeededChangesOnlyMailBrokerState`.
 - Sending approved drafts (M7) will be a separate, admin-approved path, not an agent tool.
 

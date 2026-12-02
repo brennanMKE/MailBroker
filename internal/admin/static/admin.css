@@ -91,3 +91,12 @@ details.setup h4 { margin: .8rem 0 .2rem; }
 details.setup textarea, textarea[data-prompt] { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }
 details.setup { margin-top: 2rem; }
 details.setup summary { cursor: pointer; color: var(--muted); }
+
+/* Accounts: provider chooser and the IMAP forms. */
+nav.chooser { display: flex; gap: .4rem; flex-wrap: wrap; margin: .5rem 0; }
+nav.chooser a { text-decoration: none; padding: .25rem .8rem; border: 1px solid var(--sage); border-radius: 999px; }
+nav.chooser a.active { background: var(--sage); color: var(--teal); }
+section.card h3 { margin: 0 0 .5rem; }
+form .buttons { display: flex; gap: .75rem; }
+details.edit form, td form label { font-size: .9rem; }
+details.gmail-api { margin-top: 2rem; }

@@ -1,8 +1,10 @@
 package admin
 
-// Accounts page: connect, reconnect, check and disconnect Gmail accounts.
+// Accounts page: list, check and disconnect mail accounts. Adding an IMAP
+// account with an app password is in imap.go; this file also has the older
+// Gmail API connection.
 //
-// Connecting is an OAuth consent flow whose loopback redirect lands on the
+// Connecting a Gmail API account is an OAuth consent flow whose loopback redirect lands on the
 // admin port at /admin/accounts/callback, protected by OAuth state and PKCE
 // (there are no admin sessions; see the package docs):
 //
@@ -31,6 +33,7 @@ import (
 	"time"
 
 	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
 	"golang.org/x/oauth2"
@@ -167,15 +170,33 @@ type accountRow struct {
 	store.Account
 	StateLabel string
 	Problem    bool // needs reconnect or error
+	IsIMAP     bool
+	// ProviderLabel says how the account reads mail.
+	ProviderLabel string
 }
 
 type accountsData struct {
+	// Gmail is set when the Gmail API connection is available (SetGmail);
+	// Configured when its OAuth client file loads.
+	Gmail      bool
 	Configured bool
+	// GmailAccounts is set when some account uses the Gmail API, which
+	// opens that section of the page.
+	GmailAccounts bool
 	// CredentialsFile and CredentialsError explain what's missing when
 	// Configured is false.
 	CredentialsFile  string
 	CredentialsError string
 	Accounts         []accountRow
+
+	// IMAP is set when IMAP accounts can be added (SetIMAP).
+	IMAP          bool
+	Presets       []imapPreset
+	Preset        imapPreset // the provider chosen for the Add account form
+	Chosen        bool       // a provider was chosen
+	Form          imapForm   // posted values, never the password
+	Test          *imapTestResult
+	MicrosoftNote string
 }
 
 var stateLabels = map[store.AccountState]string{
@@ -186,6 +207,8 @@ var stateLabels = map[store.AccountState]string{
 }
 
 var accountMessages = map[string]string{
+	"added":        "Added %s. MailBroker starts reading its mail now.",
+	"updated":      "Saved %s.",
 	"connected":    "Connected %s.",
 	"disconnected": "Disconnected %s. Its stored mail stays until you delete it.",
 	"checked":      "Checked %s.",
@@ -206,14 +229,30 @@ func (a *Admin) accountsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) renderAccounts(w http.ResponseWriter, r *http.Request, status int, v View) {
+	a.renderAccountsWith(w, r, status, v, nil)
+}
+
+// renderAccountsWith renders the Accounts page; fv, if set, is a posted Add
+// account form to show again with its test result.
+func (a *Admin) renderAccountsWith(w http.ResponseWriter, r *http.Request, status int, v View, fv *formView) {
 	accts, err := a.store.ListAccounts(r.Context())
 	if err != nil {
 		log.Printf("admin: list accounts: %v", err)
 		http.Error(w, "database error", http.StatusInternalServerError)
 		return
 	}
-	d := accountsData{Accounts: make([]accountRow, 0, len(accts))}
+	d := accountsData{Accounts: make([]accountRow, 0, len(accts)), MicrosoftNote: microsoftNote}
+	if a.imap != nil {
+		d.IMAP, d.Presets = true, imapPresets
+		id := r.URL.Query().Get("add")
+		if fv != nil {
+			id, d.Form, d.Test = fv.Form.Preset, fv.Form, fv.Test
+		}
+		d.Preset, d.Chosen = presetByID(id)
+		d.Form.Preset = d.Preset.ID
+	}
 	if a.gmail != nil {
+		d.Gmail = true
 		d.CredentialsFile = a.gmail.cfg.CredentialsFile
 		if _, err := a.gmail.oauth(); err == nil {
 			d.Configured = true
@@ -226,11 +265,19 @@ func (a *Admin) renderAccounts(w http.ResponseWriter, r *http.Request, status in
 		if label == "" {
 			label = string(ac.State)
 		}
-		d.Accounts = append(d.Accounts, accountRow{
-			Account:    ac,
-			StateLabel: label,
-			Problem:    ac.State == store.AccountNeedsReconnect || ac.State == store.AccountError,
-		})
+		row := accountRow{
+			Account:       ac,
+			StateLabel:    label,
+			Problem:       ac.State == store.AccountNeedsReconnect || ac.State == store.AccountError,
+			IsIMAP:        ac.Provider == mailsrc.ProviderIMAP,
+			ProviderLabel: "Gmail API",
+		}
+		if row.IsIMAP {
+			row.ProviderLabel = "IMAP · " + ac.IMAP.Host
+		} else {
+			d.GmailAccounts = true
+		}
+		d.Accounts = append(d.Accounts, row)
 	}
 	v.Title, v.Active, v.Data = "Accounts", Prefix+"/accounts", d
 	a.render(w, r, status, "accounts.html", v)
@@ -326,10 +373,6 @@ func (a *Admin) accountCallback(w http.ResponseWriter, r *http.Request) {
 // Check and disconnect.
 
 func (a *Admin) accountFromPath(w http.ResponseWriter, r *http.Request) (store.Account, bool) {
-	if a.gmail == nil {
-		a.accountsError(w, r, http.StatusServiceUnavailable, "Gmail isn't configured on this server.")
-		return store.Account{}, false
-	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		a.accountsError(w, r, http.StatusNotFound, "No such account.")
@@ -340,11 +383,19 @@ func (a *Admin) accountFromPath(w http.ResponseWriter, r *http.Request) (store.A
 		a.accountsError(w, r, http.StatusNotFound, "No such account.")
 		return store.Account{}, false
 	}
+	if acct.Provider == mailsrc.ProviderIMAP && a.imap == nil {
+		a.accountsError(w, r, http.StatusServiceUnavailable, "IMAP accounts aren't enabled on this server.")
+		return store.Account{}, false
+	}
+	if acct.Provider != mailsrc.ProviderIMAP && a.gmail == nil {
+		a.accountsError(w, r, http.StatusServiceUnavailable, "Gmail isn't configured on this server.")
+		return store.Account{}, false
+	}
 	return acct, true
 }
 
-// accountCheck calls Gmail with the stored token and records the result as
-// the account's state.
+// accountCheck signs in with the stored token or app password and records
+// the result as the account's state.
 func (a *Admin) accountCheck(w http.ResponseWriter, r *http.Request) {
 	acct, ok := a.accountFromPath(w, r)
 	if !ok {
@@ -354,16 +405,22 @@ func (a *Admin) accountCheck(w http.ResponseWriter, r *http.Request) {
 		a.accountsError(w, r, http.StatusConflict, "Connect the account again before checking it.")
 		return
 	}
-	oc := a.oauthFor(w, r)
-	if oc == nil {
-		return
+	var state store.AccountState
+	var detail string
+	if acct.Provider == mailsrc.ProviderIMAP {
+		state, detail = a.checkIMAPAccount(r.Context(), acct)
+	} else {
+		oc := a.oauthFor(w, r)
+		if oc == nil {
+			return
+		}
+		g := a.gmail.cfg
+		c, err := gmailsrc.NewAccountClient(r.Context(), oc, a.gmail.tokens(), acct.Email, g.ClientOptions...)
+		if err == nil {
+			_, err = c.Profile(r.Context())
+		}
+		state, detail = accountStateFor(err)
 	}
-	g := a.gmail.cfg
-	c, err := gmailsrc.NewAccountClient(r.Context(), oc, a.gmail.tokens(), acct.Email, g.ClientOptions...)
-	if err == nil {
-		_, err = c.Profile(r.Context())
-	}
-	state, detail := accountStateFor(err)
 	if err := a.store.SetAccountState(r.Context(), acct.ID, state, detail); err != nil {
 		writeServerError(w, "set account state", err)
 		return
@@ -374,16 +431,25 @@ func (a *Admin) accountCheck(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("%s/accounts?msg=checked&account=%d", Prefix, acct.ID), http.StatusSeeOther)
 }
 
-// accountDisconnect removes the account's token from the Keychain and marks
-// it disconnected, which stops its sync. The row and its stored mail stay.
+// accountDisconnect removes the account's token or app password from the
+// Keychain and marks it disconnected, which stops its sync. The row and its
+// stored mail stay.
 func (a *Admin) accountDisconnect(w http.ResponseWriter, r *http.Request) {
 	acct, ok := a.accountFromPath(w, r)
 	if !ok {
 		return
 	}
-	if err := secrets.DeleteToken(a.gmail.cfg.Secrets, acct.Email); err != nil {
-		log.Printf("admin: delete token for %s: %v", acct.Email, err)
-		a.accountsError(w, r, http.StatusInternalServerError, "Removing the token from the Keychain failed.")
+	var err error
+	if acct.Provider == mailsrc.ProviderIMAP {
+		if err = secrets.DeleteIMAPPassword(a.imap.Secrets, acct.Email); errors.Is(err, secrets.ErrNotFound) {
+			err = nil
+		}
+	} else {
+		err = secrets.DeleteToken(a.gmail.cfg.Secrets, acct.Email)
+	}
+	if err != nil {
+		log.Printf("admin: delete credentials for %s: %v", acct.Email, err)
+		a.accountsError(w, r, http.StatusInternalServerError, "Removing the credentials from the Keychain failed.")
 		return
 	}
 	if err := a.store.SetAccountState(r.Context(), acct.ID, store.AccountDisconnected, ""); err != nil {
@@ -396,8 +462,16 @@ func (a *Admin) accountDisconnect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("%s/accounts?msg=disconnected&account=%d", Prefix, acct.ID), http.StatusSeeOther)
 }
 
+// accountChanged calls the OnAccountChange hook of the account's provider.
 func (a *Admin) accountChanged(ctx context.Context, acct store.Account) {
-	if f := a.gmail.cfg.OnAccountChange; f != nil {
+	var f func(context.Context, store.Account)
+	switch {
+	case acct.Provider == mailsrc.ProviderIMAP && a.imap != nil:
+		f = a.imap.OnAccountChange
+	case acct.Provider != mailsrc.ProviderIMAP && a.gmail != nil:
+		f = a.gmail.cfg.OnAccountChange
+	}
+	if f != nil {
 		f(ctx, acct)
 	}
 }

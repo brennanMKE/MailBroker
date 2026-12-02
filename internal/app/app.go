@@ -10,6 +10,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -53,6 +54,10 @@ type Config struct {
 	// GmailOptions are appended to every Gmail client's options. Tests point
 	// them at a fake Gmail server with option.WithEndpoint.
 	GmailOptions []option.ClientOption
+	// IMAPTLSConfig is used when the admin tests an IMAP account's
+	// connection. Nil means the system roots; tests pass one that trusts
+	// their in-process IMAP server.
+	IMAPTLSConfig *tls.Config
 	// SyncInterval is the history poll interval; zero means
 	// mbsync.DefaultInterval.
 	SyncInterval time.Duration
@@ -167,6 +172,17 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 				st.Close()
 				return nil, err
 			}
+		}
+		// IMAP accounts need only the Keychain (for the app password), so
+		// they can always be added. Saving one starts its sync through the
+		// same hook as Gmail.
+		if err := adm.SetIMAP(admin.IMAPConfig{
+			Secrets:         cfg.Secrets,
+			OnAccountChange: a.accountChanged,
+			TLSConfig:       cfg.IMAPTLSConfig,
+		}); err != nil {
+			st.Close()
+			return nil, err
 		}
 		a.Admin = adm
 	}

@@ -75,9 +75,9 @@
 {{if $d.Truncated}}<p class="sub">Showing the {{len $d.Rows}} most recent. Choose a group or status to narrow the list.</p>{{end}}
 {{else}}
 {{if not $d.Groups}}
-<p class="sub" data-empty="no-groups">No threads yet, because there are no groups. <a href="/admin/groups/new">Create a group</a> of the people you want to track.{{if $d.NoAccount}} You'll also need to <a href="/admin/accounts">connect Gmail</a>.{{end}}</p>
+<p class="sub" data-empty="no-groups">No threads yet, because there are no groups. <a href="/admin/groups/new">Create a group</a> of the people you want to track.{{if $d.NoAccount}} You'll also need to <a href="/admin/accounts">connect a mail account</a>.{{end}}</p>
 {{else if $d.NoAccount}}
-<p class="sub" data-empty="no-account">No threads yet. <a href="/admin/accounts">Connect Gmail</a> so MailBroker can find your groups' mail.</p>
+<p class="sub" data-empty="no-account">No threads yet. <a href="/admin/accounts">Connect a mail account</a> so MailBroker can find your groups' mail.</p>
 {{else}}
 <p class="sub" data-empty="none">No threads match. Try another status or group. New mail from group members shows up here after the next sync.</p>
 {{end}}

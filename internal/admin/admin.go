@@ -76,6 +76,7 @@ type Admin struct {
 	pages     *pageSet
 	handler   http.Handler
 	gmail     *gmailAccounts // set by SetGmail (accounts.go)
+	imap      *IMAPConfig    // set by SetIMAP (imap.go)
 }
 
 // New builds the admin handler.

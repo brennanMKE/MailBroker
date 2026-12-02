@@ -32,7 +32,7 @@ func homeSteps(t *testing.T, b *browser) (map[string]bool, string) {
 
 func wantSteps(t *testing.T, what string, got map[string]bool, done ...string) {
 	t.Helper()
-	all := []string{"oauth", "account", "group", "key", "agent", "settings"}
+	all := []string{"account", "group", "key", "agent", "settings"}
 	if len(got) != len(all) {
 		t.Fatalf("%s: steps %v, want %v", what, got, all)
 	}
@@ -76,7 +76,10 @@ func TestHomeChecklist(t *testing.T) {
 	steps, body := homeSteps(t, b)
 	wantSteps(t, "empty", steps)
 	if !strings.Contains(body, `<a href="/admin/accounts" class="next">`) {
-		t.Error("empty: the OAuth step isn't marked as next")
+		t.Error("empty: the account step isn't marked as next")
+	}
+	if strings.Contains(body, "OAuth") || strings.Contains(body, "credentials.json") {
+		t.Error("empty: the checklist still asks for Google OAuth setup")
 	}
 
 	// Partly set up: credentials, an account, a group without members (not
@@ -93,7 +96,7 @@ func TestHomeChecklist(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps, body = homeSteps(t, b)
-	wantSteps(t, "partial", steps, "oauth", "account", "settings")
+	wantSteps(t, "partial", steps, "account", "settings")
 	if !strings.Contains(body, `<a href="/admin/groups/new" class="next">`) {
 		t.Error("partial: the group step isn't marked as next")
 	}
@@ -106,7 +109,7 @@ func TestHomeChecklist(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps, _ = homeSteps(t, b)
-	wantSteps(t, "almost", steps, "oauth", "account", "group", "key", "settings")
+	wantSteps(t, "almost", steps, "account", "group", "key", "settings")
 
 	// An admin audit entry doesn't count as an agent call.
 	if _, err := e.store.AppendAudit(ctx, store.AuditEntry{ActorKind: store.ActorAdmin, Action: "admin.x"}); err != nil {
@@ -126,15 +129,24 @@ func TestHomeChecklist(t *testing.T) {
 	}
 	// ?setup=1 still shows the checklist, all required steps done.
 	r := b.get("/admin/?setup=1")
-	if n := strings.Count(string(r.body), `data-done="true"`); n != 6 {
-		t.Errorf("?setup=1 shows %d done steps, want 6", n)
+	if n := strings.Count(string(r.body), `data-done="true"`); n != 5 {
+		t.Errorf("?setup=1 shows %d done steps, want 5", n)
 	}
 }
 
+// TestHomeChecklistWithoutGmail: with no Google OAuth client at all, an
+// IMAP account completes the account step.
 func TestHomeChecklistWithoutGmail(t *testing.T) {
-	e := newEnv(t) // no SetGmail: the OAuth step can't be done
-	steps, _ := homeSteps(t, e.open())
+	e := newEnv(t) // no SetGmail
+	b := e.open()
+	steps, _ := homeSteps(t, b)
 	wantSteps(t, "no Gmail", steps)
+	if _, err := e.store.CreateIMAPAccount(context.Background(), "me@icloud.com", store.IMAPSettings{
+		Host: "imap.mail.me.com", Port: 993, Username: "me@icloud.com", TLS: store.IMAPTLSImplicit}); err != nil {
+		t.Fatal(err)
+	}
+	steps, _ = homeSteps(t, b)
+	wantSteps(t, "IMAP account", steps, "account")
 }
 
 func TestHomeSummaryCounts(t *testing.T) {
@@ -179,10 +191,10 @@ func TestEmptyStateGuidance(t *testing.T) {
 		}
 	}
 	// Nothing set up.
-	check("/admin/groups", "data-no-account", "Connect Gmail first", "No groups yet.", `href="/admin/groups/new"`)
+	check("/admin/groups", "data-no-account", "Connect a mail account first", "No groups yet.", `href="/admin/groups/new"`)
 	check("/admin/groups/new", "data-no-account", `data-help="members"`, "mail.boat.com", "notboat.com",
 		`data-help="start"`, `data-help="deadline"`, `href="/admin/settings"`)
-	check("/admin/threads", `data-empty="no-groups"`, "Create a group", "connect Gmail")
+	check("/admin/threads", `data-empty="no-groups"`, "Create a group", "connect a mail account")
 	check("/admin/keys", "Create a group</a> first", "No keys yet.")
 	check("/admin/audit", "Nothing logged yet.", `href="/admin/keys"`)
 	check("/admin/accounts", "No accounts are connected yet.")

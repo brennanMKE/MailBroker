@@ -2,7 +2,7 @@
 {{with .Data}}
 {{if .Setup}}
 <h1>Set up MailBroker</h1>
-<p class="sub">MailBroker copies mail from the people you choose out of Gmail, and lets your AI agents ask about it. Agents never get your Gmail password or any other mail. Do these steps in order.</p>
+<p class="sub">MailBroker copies mail from the people you choose out of your mailbox, and lets your AI agents ask about it. Agents never get your password or any other mail. Do these steps in order.</p>
 <ol class="checklist">
   {{range $i, $s := .Steps}}
   <li class="{{if .Done}}done{{else}}todo{{end}}" data-step="{{.ID}}" data-done="{{.Done}}">
@@ -26,7 +26,7 @@
   {{range .Accounts}}<tr><td>{{.Email}}</td><td><span{{if .Problem}} class="err"{{end}}>{{.State}}</span>{{if .Problem}} · <a href="/admin/accounts">Reconnect</a>{{end}}</td></tr>{{end}}
   </tbody>
 </table>
-{{with .LastSync}}<p class="status" data-last-sync>Last change synced from Gmail: {{fmtTime .}}</p>{{end}}
+{{with .LastSync}}<p class="status" data-last-sync>Last change synced: {{fmtTime .}}</p>{{end}}
 <h2>Groups</h2>
 <table data-summary="groups">
   <thead><tr><th>Group</th><th>Needs reply</th><th>Overdue</th></tr></thead>
