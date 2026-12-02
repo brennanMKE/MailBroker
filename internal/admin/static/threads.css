@@ -1,0 +1,17 @@
+/* Threads and audit log pages (0012). Linked from threads.html and audit.html. */
+.muted { color: var(--muted); font-size: .85rem; }
+form.inline { display: inline-flex; margin: 0; gap: .4rem; }
+form.inline input { width: 11rem; font-size: .85rem; }
+form.filters label { display: flex; gap: .4rem; align-items: center; }
+td.actions { white-space: nowrap; }
+td.actions > a { margin-right: .5rem; }
+.overdue { color: var(--err); font-weight: 600; }
+tr.is-overdue td:first-child { box-shadow: inset 3px 0 0 var(--err); }
+.dismissal { font-size: .85rem; color: var(--muted); font-style: italic; }
+article.message { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--amber); border-radius: 8px; padding: .75rem 1rem; margin: 0 0 1rem; }
+article.message.sent { border-left-color: var(--sage); }
+article.message header { display: grid; gap: .1rem; margin-bottom: .5rem; }
+pre.body { white-space: pre-wrap; word-break: break-word; font: inherit; margin: 0; }
+ul.attachments { margin: .5rem 0 0; padding-left: 1.2rem; font-size: .9rem; }
+td.args { font-family: ui-monospace, Menlo, monospace; font-size: .8rem; word-break: break-all; max-width: 22rem; }
+nav.pager { display: flex; gap: 1rem; margin: 1rem 0; }
