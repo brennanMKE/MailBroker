@@ -15,11 +15,20 @@ Decided 2026-12-01. Gmail API background: [gmail-api-go.md](gmail-api-go.md).
 
 | Actor | Can | Cannot |
 |---|---|---|
-| You, in the web UI (passkey) | Connect Gmail accounts; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
+| You, in the web UI (admin port, unsandboxed) | Connect Gmail accounts; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
 | Agent (API key, MCP or REST) | Read threads and messages in the groups its key allows; mark a thread "no reply needed" | Change groups, keys or settings; see other groups; reach Gmail; send |
 | MailBroker server | Sync from Gmail with the `gmail.readonly` scope | Send, modify or delete mail (no such scope) |
 
 The `gmail.readonly` scope covers the whole mailbox on Google's side. Group filtering is enforced by MailBroker, and the token is kept from agents by the Keychain.
+
+### Trust boundary: the agent sandbox (decided 2026-12-01)
+Agents run under sandbox restrictions, and MailBroker doesn't. **The sandbox, not a MailBroker login, separates you from your agents.** Anything unsandboxed (you, your shell, your browser) is trusted, exactly as it is for the rest of your account. So:
+
+- The admin UI has **no login**: no passkeys, sessions or setup code. It listens on its own **admin port**, which agent sandboxes must not allow.
+- Agents reach MailBroker only through the **agent port** (MCP and REST, with a group-scoped key) or through stdio `mailbroker mcp`. Stdio is a thin client that forwards to the agent port, so it never opens the database or Keychain, even if it runs inside a sandbox.
+- Agent sandboxes must also deny reads of MailBroker's data directory and logs.
+- Browser-level attacks still apply (any website can send requests to `localhost`), so every admin request is checked for a localhost `Host`, and every admin write for a matching `Origin` (or `Sec-Fetch-Site: same-origin`).
+- Not covered: agents that drive your real, unsandboxed browser (e.g. browser-extension or computer-use agents) could use the admin page. If you start using those, add a Touch ID prompt (LocalAuthentication) on admin writes.
 
 ## Decisions
 
@@ -59,7 +68,7 @@ A thread's state is computed from its messages in time order:
 - `overdue_business_days` = whole business days past `due_at`, which is 0 when not yet overdue. Agents also get `due_at` and `overdue` (a boolean).
 
 ### Agent API
-The same capability is offered over MCP (streamable HTTP at `/mcp`, and stdio via `mailbroker mcp`) and REST (`/api/...`). Every call carries an agent API key. Keys are stored hashed and are scoped to a list of groups; an agent can't tell that groups outside its scope exist.
+The same capability is offered on the agent port over MCP (streamable HTTP at `/mcp`) and REST (`/api/...`), and over stdio via `mailbroker mcp`, which forwards to the agent port. Every call carries an agent API key. Keys are stored hashed and are scoped to a list of groups; an agent can't tell that groups outside its scope exist.
 
 | Tool | Purpose |
 |---|---|
@@ -75,8 +84,7 @@ Every agent call is written to the audit log (key, tool, arguments, time).
 There are no server-side alerts. An agent run by your own scheduler calls `overdue` and tells you what's late.
 
 ### Web UI
-- Sign-in is by **passkey** (WebAuthn, relying-party ID `localhost`), with a session cookie and CSRF protection.
-- First run: the server prints a one-time setup code in its own terminal, and that code is needed to register the first passkey. You start the server yourself the first time, so an agent never sees the code.
+- Served only on the admin port, with no login (see Trust boundary). Writes require a same-origin `Origin`.
 - Pages:
   - Accounts: connect or reconnect Gmail.
   - Groups: members, start date, deadline.
@@ -84,10 +92,10 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
   - Settings: time zone and holidays.
   - Threads: by group and status, with dismiss and undo.
   - Audit log.
-- The admin endpoints accept only the passkey session, never an agent key.
+- The admin port serves no agent endpoints, and the agent port serves no admin endpoints.
 
 ### Network and process
-- Listens only on loopback, and rejects any Host header that isn't localhost (`internal/app`). Browser pages opened on `127.0.0.1` are redirected to `http://localhost:<port>`, the only origin passkeys accept.
+- Listens only on loopback, and rejects any Host header that isn't localhost (`internal/app`). Two listeners: the agent port (default 8025) and the admin port (default 8026).
 - Runs as your macOS user under `launchd`. The binary is code-signed with a stable identity so Keychain access isn't prompted again after every rebuild.
 
 ## Package layout (target)
@@ -101,7 +109,7 @@ internal/mimetext/       MIME → plain text, quote trimming, attachments
 internal/model/          groups, matching, thread status classifier
 internal/bizdays/        business-day math
 internal/sync/           backfill, incremental sync, re-match
-internal/admin/          passkey auth, admin handlers, web UI
+internal/admin/          admin handlers, web UI (admin port)
 internal/agentapi/       key auth, MCP tools, REST
 internal/app/            assembles store, sync, admin and agent API on one loopback port
 ```
