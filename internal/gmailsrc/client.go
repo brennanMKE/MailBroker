@@ -21,6 +21,13 @@ var ErrHistoryExpired = errors.New("Gmail history ID has expired")
 type Client interface {
 	// Search returns the IDs of all messages matching q, across all pages.
 	Search(ctx context.Context, q string) ([]string, error)
+	// SearchThreads returns the IDs of all threads with a message matching
+	// q, across all pages.
+	SearchThreads(ctx context.Context, q string) ([]string, error)
+	// GetThreadMetadata fetches a thread in "metadata" format: every
+	// message's ID, labels, internal date and the ThreadHeaders, without
+	// bodies.
+	GetThreadMetadata(ctx context.Context, id string) (*gmail.Thread, error)
 	// GetFull fetches a message in "full" format: headers, labels and the
 	// parsed MIME payload with body parts.
 	GetFull(ctx context.Context, id string) (*gmail.Message, error)
@@ -74,6 +81,51 @@ func (c *client) Search(ctx context.Context, q string) ([]string, error) {
 		}
 		pageToken = resp.NextPageToken
 	}
+}
+
+// ThreadHeaders are the headers GetThreadMetadata asks Gmail for: what
+// group matching and the status classifier need.
+var ThreadHeaders = []string{"From", "To", "Cc", "Subject", "Date",
+	"Message-ID", "List-Unsubscribe", "Auto-Submitted"}
+
+func (c *client) SearchThreads(ctx context.Context, q string) ([]string, error) {
+	var ids []string
+	pageToken := ""
+	for {
+		req := c.svc.Users.Threads.List("me").Q(q).MaxResults(searchPageSize).
+			Fields("threads/id,nextPageToken").Context(ctx)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		var resp *gmail.ListThreadsResponse
+		if err := call(ctx, func() (err error) { resp, err = req.Do(); return err }); err != nil {
+			return nil, err
+		}
+		for _, t := range resp.Threads {
+			ids = append(ids, t.Id)
+		}
+		if resp.NextPageToken == "" {
+			return ids, nil
+		}
+		pageToken = resp.NextPageToken
+	}
+}
+
+func (c *client) GetThreadMetadata(ctx context.Context, id string) (*gmail.Thread, error) {
+	var t *gmail.Thread
+	err := call(ctx, func() (err error) {
+		t, err = c.svc.Users.Threads.Get("me", id).Format("metadata").
+			MetadataHeaders(ThreadHeaders...).Context(ctx).Do()
+		return err
+	})
+	return t, err
+}
+
+// IsNotFound reports whether err is Gmail's 404, e.g. for a message or
+// thread deleted since it was listed.
+func IsNotFound(err error) bool {
+	var ge *googleapi.Error
+	return errors.As(err, &ge) && ge.Code == http.StatusNotFound
 }
 
 func (c *client) GetFull(ctx context.Context, id string) (*gmail.Message, error) {
