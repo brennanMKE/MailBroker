@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"net/mail"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -40,8 +39,9 @@ type overdueItem struct {
 	DueAt               time.Time     `json:"due_at"`
 	Overdue             bool          `json:"overdue"`
 	OverdueBusinessDays int           `json:"overdue_business_days"`
-	GmailLink           string        `json:"gmail_link"`
-	Excerpt             string        `json:"excerpt"`
+	// GmailLink opens the thread in Gmail; only Gmail API accounts have one.
+	GmailLink string `json:"gmail_link,omitempty"`
+	Excerpt   string `json:"excerpt"`
 }
 
 type overdueGroupCount struct {
@@ -72,7 +72,8 @@ func registerOverdueTools(r *Registry) {
 		Name: "overdue",
 		Description: "Threads that need your reply and are past due (or, with include_due_soon, due within 1 business day), " +
 			"sorted by overdue_business_days, most overdue first. Also returns waiting_on_them counts per group and any " +
-			"Gmail account needing reconnect: if one is listed, mail may be missing, so an empty list doesn't mean nothing is overdue.",
+			"mail account needing reconnect: if one is listed, mail may be missing, so an empty list doesn't mean nothing is overdue. " +
+			"gmail_link is set only for threads of Gmail API accounts.",
 		REST:    "GET /api/overdue",
 		Handler: overdueTool,
 	})
@@ -173,7 +174,8 @@ func overdueTool(ctx context.Context, c *Call, in overdueIn) (overdueOut, error)
 }
 
 // overdueThread fills an item's thread fields: subject, who is waiting, when
-// they wrote, the Gmail link and an excerpt of the message awaiting a reply.
+// they wrote, the Gmail link (Gmail API accounts only) and an excerpt of the
+// message awaiting a reply.
 func overdueThread(ctx context.Context, c *Call, ts store.ThreadStatus, accounts map[int64]store.Account) (overdueItem, error) {
 	t, err := c.Store.GetThread(ctx, ts.ThreadID)
 	if err != nil {
@@ -193,7 +195,7 @@ func overdueThread(ctx context.Context, c *Call, ts store.ThreadStatus, accounts
 	item := overdueItem{
 		ThreadID:  t.ID,
 		Subject:   t.Subject,
-		GmailLink: "https://mail.google.com/mail/u/" + url.PathEscape(a.Email) + "/#all/" + t.SourceID,
+		GmailLink: a.GmailLink(t.SourceID),
 	}
 	// The awaited message is the latest one not sent by you at or before
 	// awaiting_since (the classifier sets awaiting_since to its arrival).

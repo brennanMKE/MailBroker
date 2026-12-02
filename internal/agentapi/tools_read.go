@@ -118,9 +118,9 @@ type MessageOut struct {
 	Cc          string           `json:"cc" jsonschema:"Cc header (may be empty)"`
 	Subject     string           `json:"subject" jsonschema:"Subject header"`
 	Date        string           `json:"date" jsonschema:"raw Date header"`
-	ReceivedAt  time.Time        `json:"received_at" jsonschema:"when Gmail received or sent the message"`
+	ReceivedAt  time.Time        `json:"received_at" jsonschema:"when the mailbox received or sent the message"`
 	FromMe      bool             `json:"from_me" jsonschema:"true if you sent this message"`
-	Unread      bool             `json:"unread" jsonschema:"true if the message is unread in Gmail"`
+	Unread      bool             `json:"unread" jsonschema:"true if the message is unread in the mailbox, as of the last sync"`
 	Text        string           `json:"text" jsonschema:"plain-text body with quoted earlier messages trimmed"`
 	Attachments []AttachmentInfo `json:"attachments" jsonschema:"attachment names, types and sizes; contents are not available"`
 }
@@ -343,6 +343,10 @@ func getThread(ctx context.Context, c *Call, in GetThreadIn) (GetThreadOut, erro
 		}
 		out.Groups = append(out.Groups, ThreadGroupStatus{Group: g.Name, ReplyStatus: replyStatus(cal, ts, c.Now)})
 	}
+	acct, err := c.Store.GetAccount(ctx, t.AccountID)
+	if err != nil {
+		return out, err
+	}
 	msgs, err := c.Store.ListThreadMessages(ctx, t.ID)
 	if err != nil {
 		return out, err
@@ -350,7 +354,7 @@ func getThread(ctx context.Context, c *Call, in GetThreadIn) (GetThreadOut, erro
 	for _, m := range msgs {
 		mo := MessageOut{
 			MessageID: m.ID, From: m.From, To: m.To, Cc: m.Cc, Subject: m.Subject, Date: m.Date,
-			ReceivedAt: m.InternalDate, FromMe: m.FromMe, Unread: m.HasLabel("UNREAD"),
+			ReceivedAt: m.InternalDate, FromMe: m.FromMe, Unread: store.Unread(acct.Provider, m.Labels),
 			Text: m.BodyText, Attachments: []AttachmentInfo{},
 		}
 		for _, a := range m.Attachments {

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/brennanMKE/mailbroker/internal/bizdays"
-	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 	mbsync "github.com/brennanMKE/mailbroker/internal/sync"
 )
@@ -131,20 +130,14 @@ var flashMessages = map[string]string{
 // gmailThreadURL links to a thread in Gmail's web UI for the given account.
 // The thread's source ID is a Gmail thread ID for Gmail API accounts.
 func gmailThreadURL(account, gmailThreadID string) string {
-	if account == "" || gmailThreadID == "" {
-		return ""
-	}
-	return "https://mail.google.com/mail/u/" + url.PathEscape(account) + "/#all/" + url.PathEscape(gmailThreadID)
+	return store.GmailThreadURL(account, gmailThreadID)
 }
 
 // threadLink is the "Open in Gmail" link for a thread of acct, or "" when
-// the account doesn't read through the Gmail API: an IMAP account's source
-// IDs aren't Gmail thread IDs, and it may not be a Gmail account at all.
+// the account doesn't read through the Gmail API (store.Account.GmailLink,
+// shared with the agent API).
 func threadLink(acct store.Account, sourceID string) string {
-	if acct.Provider != mailsrc.ProviderGmailAPI && acct.Provider != "" {
-		return ""
-	}
-	return gmailThreadURL(acct.Email, sourceID)
+	return acct.GmailLink(sourceID)
 }
 
 func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
