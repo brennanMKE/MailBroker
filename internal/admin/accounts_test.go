@@ -168,8 +168,7 @@ func (ae *accountsEnv) callback(callbackURL string) string {
 
 func formPost(b *browser, path string) resp {
 	b.e.t.Helper()
-	return b.do("POST", path, []byte(url.Values{"csrf": {b.csrf}}.Encode()),
-		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	return b.postForm(path, nil)
 }
 
 func (ae *accountsEnv) account(email string) store.Account {
