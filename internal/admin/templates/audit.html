@@ -1,0 +1,29 @@
+{{define "content"}}
+<link rel="stylesheet" href="/admin/static/threads.css">
+<h1>Audit log</h1>
+<p class="sub">Every agent call and every admin action, newest first.</p>
+{{if .Data.Rows}}
+<table class="audit">
+  <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Arguments</th><th>Outcome</th></tr></thead>
+  <tbody>
+  {{range .Data.Rows}}
+    <tr>
+      <td class="when">{{fmtTime .At}}</td>
+      <td>{{.Actor}}{{if and .Agent .KeyID}} <span class="muted">key {{.KeyID}}</span>{{end}}</td>
+      <td>{{.Action}}</td>
+      <td class="args">{{.Args}}</td>
+      <td>{{.Outcome}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="sub">Nothing logged yet.</p>
+{{end}}
+{{if or .Data.Newer .Data.Older}}
+<nav class="pager">
+  {{if .Data.Newer}}<a href="/admin/audit">Newest</a>{{end}}
+  {{if .Data.Older}}<a href="{{.Data.Older}}">Older</a>{{end}}
+</nav>
+{{end}}
+{{end}}

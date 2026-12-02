@@ -1,0 +1,47 @@
+{{define "content"}}
+<h1>Settings</h1>
+<p class="sub">Reply deadlines count business days: Monday to Friday in this time zone, minus the holidays below. Changing either recomputes every thread's deadline.</p>
+
+<h2>Time zone</h2>
+<form method="post" action="/admin/settings/timezone">
+  {{template "csrf" .}}
+  <label>IANA time zone
+    <input name="timezone" value="{{.Data.TimeZone}}" list="zones" required maxlength="64" autocomplete="off" spellcheck="false">
+  </label>
+  <datalist id="zones">{{range .Data.Zones}}<option value="{{.}}">{{end}}</datalist>
+  <button>Save time zone</button>
+</form>
+{{if .Data.UsingDefault}}<p class="status">Not set yet, so the server's own zone ({{.Data.SystemZone}}) is used.</p>{{end}}
+
+<h2>Holidays</h2>
+{{if .Data.Holidays}}
+<table>
+  <thead><tr><th>Date</th><th>Day</th><th>Label</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Holidays}}
+    <tr>
+      <td class="when">{{.Date}}</td>
+      <td class="when">{{.Weekday}}</td>
+      <td>{{.Label}}</td>
+      <td>
+        <form method="post" action="/admin/settings/holidays/remove">
+          {{template "csrf" $}}
+          <input type="hidden" name="date" value="{{.Date}}">
+          <button class="secondary">Remove</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="status">No holidays yet. Weekends are never business days.</p>
+{{end}}
+
+<form method="post" action="/admin/settings/holidays">
+  {{template "csrf" .}}
+  <label>Date <input type="date" name="date" required></label>
+  <label>Label <input name="label" placeholder="optional, e.g. New Year's Day" maxlength="80"></label>
+  <button>Add holiday</button>
+</form>
+{{end}}

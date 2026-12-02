@@ -1,0 +1,66 @@
+{{define "content"}}
+<h1>Agent keys</h1>
+<p class="sub">Each agent gets its own key. A key sees only the groups you choose; other groups look as if they don't exist. Agents connect to <code>{{.Data.MCPURL}}</code> with the key as a bearer token.</p>
+
+{{with .Data.New}}
+<section class="card" id="new-key">
+  <h2>Key “{{.Name}}” created</h2>
+  <p class="flash">Copy this key now. MailBroker stores only a hash of it, so it can't show it again.</p>
+  <p><label>Key <input readonly size="60" value="{{.Token}}" data-new-token spellcheck="false" autocomplete="off"></label></p>
+  <p class="sub">Groups: {{if .Groups}}{{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{end}}{{else}}none yet. Add some below so the agent can see mail.{{end}}</p>
+  {{range .Snippets}}
+  <h3>{{.Client}}</h3>
+  <p class="sub">{{.Where}}</p>
+  <textarea readonly rows="{{.Rows}}" cols="90" wrap="off" spellcheck="false" data-snippet="{{.Client}}">{{.Text}}</textarea>
+  {{end}}
+</section>
+{{end}}
+
+<h2>Create a key</h2>
+<form method="post" action="/admin/keys" class="stack">
+  {{template "csrf" .}}
+  <label>Name <input name="name" required maxlength="80" placeholder="e.g. Claude Code on laptop" value="{{.Data.FormName}}"></label>
+  <fieldset>
+    <legend>Groups this key may see</legend>
+    {{range .Data.Groups}}<label><input type="checkbox" name="group" value="{{.ID}}"> {{.Name}}</label>{{else}}<p class="sub">No groups yet. You can create the key now and add groups to it later.</p>{{end}}
+  </fieldset>
+  <button>Create key</button>
+</form>
+
+<h2>Keys</h2>
+{{if .Data.Keys}}
+<table>
+  <thead><tr><th>Name</th><th>Groups</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Keys}}
+    <tr data-key="{{.ID}}">
+      <td>{{.Name}}{{with .RevokedAt}}<br><span class="err">revoked {{fmtTime .}}</span>{{end}}</td>
+      <td>
+        {{if .RevokedAt}}
+          <span class="chips">{{range .Groups}}<span>{{.}}</span>{{else}}none{{end}}</span>
+        {{else}}
+        <form method="post" action="/admin/keys/{{.ID}}/groups">
+          {{template "csrf" $}}
+          {{range .Options}}<label><input type="checkbox" name="group" value="{{.ID}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>{{else}}<span class="sub">No groups exist yet.</span>{{end}}
+          {{if .Options}}<button class="secondary">Save groups</button>{{end}}
+        </form>
+        {{end}}
+      </td>
+      <td class="when">{{fmtTime .CreatedAt}}</td>
+      <td class="when">{{with .LastUsed}}{{fmtTime .}}{{else}}never{{end}}</td>
+      <td>
+        {{if not .RevokedAt}}
+        <form method="post" action="/admin/keys/{{.ID}}/revoke">
+          {{template "csrf" $}}
+          <button class="secondary">Revoke</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="sub">No keys yet.</p>
+{{end}}
+{{end}}

@@ -40,6 +40,10 @@ type fakeGmail struct {
 	fullCalls    map[string]int
 	profileCalls int
 	failFull     map[string]error // returned once, then cleared
+
+	aliases     []string // accepted send-as aliases besides me@mine.com
+	sendAsErr   error    // returned by ListSendAs when set
+	sendAsCalls int
 }
 
 var _ gmailsrc.Client = (*fakeGmail)(nil)
@@ -133,6 +137,18 @@ func (f *fakeGmail) History(ctx context.Context, start uint64) (*gmailsrc.Histor
 func (f *fakeGmail) Profile(ctx context.Context) (*gmail.Profile, error) {
 	f.profileCalls++
 	return &gmail.Profile{EmailAddress: "me@mine.com", HistoryId: f.historyID}, nil
+}
+
+func (f *fakeGmail) ListSendAs(ctx context.Context) ([]*gmail.SendAs, error) {
+	f.sendAsCalls++
+	if f.sendAsErr != nil {
+		return nil, f.sendAsErr
+	}
+	out := []*gmail.SendAs{{SendAsEmail: "me@mine.com", IsPrimary: true}}
+	for _, a := range f.aliases {
+		out = append(out, &gmail.SendAs{SendAsEmail: a, VerificationStatus: "accepted"})
+	}
+	return out, nil
 }
 
 func (f *fakeGmail) message(m fakeMsg) *gmail.Message {

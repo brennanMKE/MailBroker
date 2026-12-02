@@ -1,0 +1,115 @@
+{{define "content"}}
+<link rel="stylesheet" href="/admin/static/threads.css">
+{{- if .Data.Thread}}{{template "thread-detail" .}}{{else}}{{template "thread-list" .}}{{end}}
+{{- end}}
+
+{{/* dismiss-controls: dismiss (with a note) or undo for one threadRow. The
+     row carries the CSRF token and the URL to return to. */}}
+{{define "dismiss-controls"}}
+{{- $row := .}}
+{{- if eq $row.Status "dismissed"}}
+<form method="post" action="/admin/threads/{{$row.ThreadID}}/groups/{{$row.GroupID}}/undo" class="inline">
+  {{template "csrf" $row}}
+  <input type="hidden" name="return" value="{{$row.Return}}">
+  <button class="secondary">Undo</button>
+</form>
+{{- else}}
+<form method="post" action="/admin/threads/{{$row.ThreadID}}/groups/{{$row.GroupID}}/dismiss" class="inline">
+  {{template "csrf" $row}}
+  <input type="hidden" name="return" value="{{$row.Return}}">
+  <input name="note" placeholder="Note (optional)" maxlength="500" aria-label="Dismissal note">
+  <button class="secondary">Dismiss</button>
+</form>
+{{- end}}
+{{- end}}
+
+{{define "dismissal"}}
+{{- if .DismissedAt}}<div class="dismissal">Dismissed by {{.DismissedBy}} {{fmtTime .DismissedAt}}{{with .DismissNote}}: “{{.}}”{{end}}</div>{{end}}
+{{- end}}
+
+{{define "due"}}
+{{- if .DueAt}}{{fmtTime .DueAt}}{{if .Overdue}} <span class="overdue">{{if .OverdueDays}}{{.OverdueDays}} business day{{if ne .OverdueDays 1}}s{{end}} overdue{{else}}overdue{{end}}</span>{{end}}{{end}}
+{{- end}}
+
+{{define "thread-list"}}
+{{- $d := .Data.List}}
+<h1>Threads</h1>
+<p class="sub">Threads in your groups by status. Dismiss the ones that don't need a reply.</p>
+<form method="get" action="/admin/threads" class="filters">
+  <label>Group
+    <select name="group">
+      <option value="">All groups</option>
+      {{range $d.Groups}}<option value="{{.ID}}"{{if eq .ID $d.Group}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      {{range $d.Statuses}}<option value="{{.Value}}"{{if eq .Value $d.Status}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <button class="secondary">Show</button>
+</form>
+{{if $d.Rows}}
+<table class="threads">
+  <thead><tr><th>Subject</th><th>Group</th><th>Last message</th><th>Status</th><th>Due</th><th></th></tr></thead>
+  <tbody>
+  {{range $d.Rows}}
+    <tr{{if .Overdue}} class="is-overdue"{{end}}>
+      <td>
+        <a href="/admin/threads/{{.ThreadID}}">{{if .Subject}}{{.Subject}}{{else}}(no subject){{end}}</a>
+        <div class="muted">{{.Participants}}</div>
+        {{template "dismissal" .}}
+      </td>
+      <td>{{.GroupName}}</td>
+      <td class="when">{{fmtTime .LastMessage}}</td>
+      <td>{{.StatusLabel}}</td>
+      <td class="when">{{template "due" .}}</td>
+      <td class="actions">
+        {{if .GmailURL}}<a href="{{.GmailURL}}" target="_blank" rel="noopener noreferrer">Gmail</a>{{end}}
+        {{template "dismiss-controls" .}}
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{if $d.Truncated}}<p class="sub">Showing the {{len $d.Rows}} most recent. Choose a group or status to narrow the list.</p>{{end}}
+{{else}}
+<p class="sub">No threads match.</p>
+{{end}}
+{{- end}}
+
+{{define "thread-detail"}}
+{{- $d := .Data.Thread}}
+<p><a href="/admin/threads">← Threads</a></p>
+<h1>{{if $d.Thread.Subject}}{{$d.Thread.Subject}}{{else}}(no subject){{end}}</h1>
+<p class="sub">{{$d.Account}}{{if $d.GmailURL}} · <a href="{{$d.GmailURL}}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>{{end}}</p>
+{{if $d.Rows}}
+<table>
+  <thead><tr><th>Group</th><th>Status</th><th>Due</th><th></th></tr></thead>
+  <tbody>
+  {{range $d.Rows}}
+    <tr{{if .Overdue}} class="is-overdue"{{end}}>
+      <td>{{.GroupName}}</td>
+      <td>{{.StatusLabel}}{{template "dismissal" .}}</td>
+      <td class="when">{{template "due" .}}</td>
+      <td class="actions">{{template "dismiss-controls" .}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+<h2>Messages</h2>
+{{range $d.Messages}}
+<article class="message{{if .Sent}} sent{{end}}">
+  <header>
+    <div><strong>{{.From}}</strong>{{if .Sent}} <span class="muted">(you)</span>{{end}}</div>
+    <div class="muted">To: {{.To}}{{with .Cc}} · Cc: {{.}}{{end}}</div>
+    <div class="when">{{fmtTime .Date}}</div>
+  </header>
+  <pre class="body">{{.Body}}</pre>
+  {{if .Attachments}}<ul class="attachments">{{range .Attachments}}<li>{{.Name}} <span class="muted">{{.MIMEType}}, {{.Size}} bytes</span></li>{{end}}</ul>{{end}}
+</article>
+{{else}}
+<p class="sub">No stored messages.</p>
+{{end}}
+{{- end}}
