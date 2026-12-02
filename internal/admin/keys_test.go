@@ -19,17 +19,6 @@ import (
 )
 
 // postForm sends a form-encoded POST with the remembered CSRF token.
-func (b *browser) postForm(path string, form url.Values) resp {
-	b.e.t.Helper()
-	if form == nil {
-		form = url.Values{}
-	}
-	if form.Get("csrf") == "" {
-		form.Set("csrf", b.csrf)
-	}
-	return b.do("POST", path, []byte(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
-}
-
 func (e *testEnv) group(name string) store.Group {
 	e.t.Helper()
 	g, err := e.store.CreateGroup(context.Background(), store.Group{Name: name, StartDate: "2026-09-01", DeadlineBusinessDays: 1})

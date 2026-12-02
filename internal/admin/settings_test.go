@@ -15,14 +15,6 @@ import (
 
 // postForm sends a url-encoded form with the remembered CSRF token, like the
 // settings page's forms.
-func (b *browser) postForm(path string, v url.Values) resp {
-	b.e.t.Helper()
-	if _, ok := v["csrf"]; !ok {
-		v.Set("csrf", b.csrf)
-	}
-	return b.do("POST", path, []byte(v.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
-}
-
 // needsReplyThread stores a member's message to the account owner, so the
 // thread needs a reply with a one-business-day deadline.
 func needsReplyThread(t *testing.T, st *store.Store, arrived time.Time) (threadID, groupID int64) {
