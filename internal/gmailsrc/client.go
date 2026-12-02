@@ -37,6 +37,10 @@ type Client interface {
 	History(ctx context.Context, startHistoryID uint64) (*HistoryChanges, uint64, error)
 	// Profile returns the account's email address and current history ID.
 	Profile(ctx context.Context) (*gmail.Profile, error)
+	// ListSendAs returns the account's send-as addresses
+	// (users.settings.sendAs.list), including the primary one. The call
+	// accepts the gmail.readonly scope.
+	ListSendAs(ctx context.Context) ([]*gmail.SendAs, error)
 }
 
 // HistoryChanges are the message IDs touched since a history ID, each
@@ -207,6 +211,30 @@ func (c *client) Profile(ctx context.Context) (*gmail.Profile, error) {
 		return err
 	})
 	return p, err
+}
+
+func (c *client) ListSendAs(ctx context.Context) ([]*gmail.SendAs, error) {
+	var resp *gmail.ListSendAsResponse
+	err := call(ctx, func() (err error) {
+		resp, err = c.svc.Users.Settings.SendAs.List("me").
+			Fields("sendAs(sendAsEmail,isPrimary,verificationStatus)").Context(ctx).Do()
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.SendAs, nil
+}
+
+// IsPermissionDenied reports whether err is Gmail refusing the call for
+// lack of permission (401, or a 403 that is not a rate limit), e.g. a token
+// whose scopes don't cover it.
+func IsPermissionDenied(err error) bool {
+	var ge *googleapi.Error
+	if !errors.As(err, &ge) {
+		return false
+	}
+	return ge.Code == http.StatusUnauthorized || (ge.Code == http.StatusForbidden && !rateLimited(err))
 }
 
 // uniqueExcept returns ids in first-seen order without duplicates or any id
