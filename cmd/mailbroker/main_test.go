@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +41,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 8025 || c.Database != filepath.Join(dir, "mailbroker.db") ||
+	if c.Port != 8025 || c.AdminPort != 8026 || c.Database != filepath.Join(dir, "mailbroker.db") ||
 		c.CredentialsFile != filepath.Join(dir, "credentials.json") ||
 		time.Duration(c.SyncInterval) != mbsync.DefaultInterval {
 		t.Fatalf("defaults = %+v", c)
@@ -54,12 +53,12 @@ func TestLoadConfigFile(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	writeFile(t, path, `{"port": 18999, "credentials_file": "~/creds.json", "database": "data/mb.db", "sync_interval": "90s"}`)
+	writeFile(t, path, `{"port": 18999, "admin_port": 18998, "credentials_file": "~/creds.json", "database": "data/mb.db", "sync_interval": "90s"}`)
 	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 18999 || c.CredentialsFile != filepath.Join(home, "creds.json") ||
+	if c.Port != 18999 || c.AdminPort != 18998 || c.CredentialsFile != filepath.Join(home, "creds.json") ||
 		c.Database != filepath.Join(dir, "data", "mb.db") || time.Duration(c.SyncInterval) != 90*time.Second {
 		t.Fatalf("config = %+v", c)
 	}
@@ -79,6 +78,9 @@ func TestLoadConfigRejects(t *testing.T) {
 	for _, tc := range []struct{ name, json, want string }{
 		{"prototype config", `{"listen": "127.0.0.1:8025", "api_key": "x"}`, "prototype"},
 		{"port out of range", `{"port": 70000}`, "out of range"},
+		{"admin port out of range", `{"admin_port": -1}`, "admin_port -1 is out of range"},
+		{"same ports", `{"port": 9000, "admin_port": 9000}`, "must differ"},
+		{"admin port on the default agent port", `{"admin_port": 8025}`, "must differ"},
 		{"bad interval", `{"sync_interval": "soon"}`, "sync_interval"},
 		{"numeric interval", `{"sync_interval": 300}`, "sync_interval"},
 		{"too short interval", `{"sync_interval": "5s"}`, "shorter"},
@@ -103,7 +105,9 @@ func TestRunCommands(t *testing.T) {
 	if !strings.HasPrefix(out.String(), "mailbroker ") {
 		t.Fatalf("version printed %q", out.String())
 	}
-	for _, args := range [][]string{nil, {"keygen"}, {"auth"}, {"serve", "extra"}, {"-nope", "serve"}} {
+	t.Setenv(envConfig, filepath.Join(t.TempDir(), "none.json"))
+	for _, args := range [][]string{nil, {"keygen"}, {"auth"}, {"serve", "extra"}, {"-nope", "serve"},
+		{"serve", "-port", "9000", "-admin-port", "9000"}, {"serve", "-admin-port", "8025"}, {"-port", "70000", "serve"}} {
 		var ue usageError
 		if err := run(context.Background(), args, io.Discard, io.Discard); !errors.As(err, &ue) {
 			t.Errorf("run(%q) = %v, want a usage error", args, err)
@@ -155,10 +159,10 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// TestServe runs the serve command on a free port with in-memory secrets
-// and a temp database: it prints the setup code, answers /healthz, serves
-// the admin sign-in page, refuses /mcp without a key, and stops on cancel.
-func TestServe(t *testing.T) {
+// freeListeners listens on a free loopback port (IPv4 and, if available,
+// IPv6) and returns the listeners and the port.
+func freeListeners(t *testing.T) (listeners, int) {
+	t.Helper()
 	ls, err := listen(0)
 	if err != nil {
 		t.Fatal(err)
@@ -168,17 +172,29 @@ func TestServe(t *testing.T) {
 	if ls, err = listen(port); err != nil {
 		t.Fatal(err)
 	}
+	return ls, port
+}
+
+// TestServe runs the serve command on two free ports with in-memory
+// secrets and a temp database: it prints both URLs and no setup code,
+// answers /healthz on both ports, serves the admin with no sign-in on the
+// admin port only, serves the agent API on the agent port only, and stops
+// on cancel.
+func TestServe(t *testing.T) {
+	agentLs, port := freeListeners(t)
+	adminLs, adminPort := freeListeners(t)
 	dir := t.TempDir()
-	cfg := &Config{Port: port, Database: filepath.Join(dir, "db", "mb.db"),
+	cfg := &Config{Port: port, AdminPort: adminPort, Database: filepath.Join(dir, "db", "mb.db"),
 		CredentialsFile: filepath.Join(dir, "missing.json"), SyncInterval: Duration(time.Minute)}
 	sec := secrets.NewMemory()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &syncBuffer{}
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, cfg, sec, ls, out) }()
+	go func() { done <- serve(ctx, cfg, sec, agentLs, adminLs, out) }()
 
-	base := "http://localhost:" + strconv.Itoa(port)
+	base := "http://localhost:" + strconv.Itoa(adminPort)
+	agent := "http://localhost:" + strconv.Itoa(port)
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(out.String(), "MailBroker ") {
 		if time.Now().After(deadline) {
@@ -190,9 +206,13 @@ func TestServe(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	if !regexp.MustCompile(`setup code: \S+`).MatchString(out.String()) ||
-		!strings.Contains(out.String(), base+"/admin/setup") {
-		t.Errorf("no setup code printed: %q", out.String())
+	for _, want := range []string{base + "/admin/", agent + "/mcp", agent + "/api/"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("serve output lacks %s: %q", want, out.String())
+		}
+	}
+	if strings.Contains(strings.ToLower(out.String()), "setup code") {
+		t.Errorf("serve printed a setup code: %q", out.String())
 	}
 	if _, err := sec.Get(secrets.DatabaseKeyName); err != nil {
 		t.Errorf("database key not created: %v", err)
@@ -209,32 +229,45 @@ func TestServe(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, resp.Header.Get("Location"), string(b)
 	}
-	if code, _, body := get(base + "/healthz"); code != 200 || body != "ok" {
-		t.Errorf("/healthz = %d %q", code, body)
+	for _, b := range []string{base, agent} {
+		if code, _, body := get(b + "/healthz"); code != 200 || body != "ok" {
+			t.Errorf("%s/healthz = %d %q", b, code, body)
+		}
 	}
 	if code, loc, _ := get(base + "/"); code != 302 || loc != "/admin/" {
 		t.Errorf("/ = %d -> %q", code, loc)
 	}
-	if code, loc, _ := get(base + "/admin/"); code != 303 || loc != "/admin/login" {
-		t.Errorf("/admin/ = %d -> %q", code, loc)
+	// The admin has no sign-in.
+	if code, _, body := get(base + "/admin/"); code != 200 || !strings.Contains(body, "Agent keys") {
+		t.Errorf("/admin/ = %d, body %q", code, body)
 	}
-	// With no passkey yet, sign-in is the first-run setup page.
-	if code, loc, _ := get(base + "/admin/login"); code != 303 || loc != "/admin/setup" {
-		t.Errorf("/admin/login = %d -> %q", code, loc)
+	if code, _, _ := get(base + "/admin/login"); code != 404 {
+		t.Errorf("/admin/login = %d, want 404", code)
 	}
-	if code, _, body := get(base + "/admin/setup"); code != 200 || !strings.Contains(body, "Register passkey") {
-		t.Errorf("/admin/setup = %d, body %q", code, body)
-	}
-	if code, loc, _ := get("http://127.0.0.1:" + strconv.Itoa(port) + "/admin/login"); code != 302 || loc != base+"/admin/login" {
+	if code, loc, _ := get("http://127.0.0.1:" + strconv.Itoa(adminPort) + "/admin/keys"); code != 302 || loc != base+"/admin/keys" {
 		t.Errorf("127.0.0.1 admin = %d -> %q", code, loc)
 	}
-	resp, err := http.Post(base+"/mcp", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
+	// Each port is 404 for the other's routes.
+	if code, _, _ := get(agent + "/admin/"); code != 404 {
+		t.Errorf("agent port /admin/ = %d, want 404", code)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Errorf("/mcp without key = %d, want 401", resp.StatusCode)
+	post := func(url string) int {
+		t.Helper()
+		resp, err := http.Post(url, "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(agent + "/mcp"); code != 401 {
+		t.Errorf("agent port /mcp without key = %d, want 401", code)
+	}
+	if code := post(base + "/mcp"); code != 404 {
+		t.Errorf("admin port /mcp = %d, want 404", code)
+	}
+	if code, _, _ := get(base + "/api/groups"); code != 404 {
+		t.Errorf("admin port /api/groups = %d, want 404", code)
 	}
 
 	cancel()

@@ -7,10 +7,10 @@
 #   make plist          print the launchd plist install would write
 #
 # Settings (see scripts/install.sh): SIGN_IDENTITY, SIGN_ID, LABEL, PREFIX,
-# LOG_DIR, AGENTS_DIR, HEALTH_URL, SERVICE_ENV.
+# LOG_DIR, AGENTS_DIR, PORT, ADMIN_PORT, HEALTH_URL, ADMIN_HEALTH_URL, SERVICE_ENV.
 
 # Exported even when unset (as empty); the scripts treat empty as "use the default".
-export SIGN_IDENTITY SIGN_ID LABEL PREFIX LOG_DIR AGENTS_DIR HEALTH_URL SERVICE_ENV
+export SIGN_IDENTITY SIGN_ID LABEL PREFIX LOG_DIR AGENTS_DIR PORT ADMIN_PORT HEALTH_URL ADMIN_HEALTH_URL SERVICE_ENV
 
 .PHONY: build test install uninstall plist
 

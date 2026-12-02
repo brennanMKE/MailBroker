@@ -61,7 +61,7 @@ func (e *testEnv) onlyKey() store.AgentKey {
 
 func TestCreateKeyShowsTokenOnceAndStoresHash(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	boat := e.group("Boat Project")
 	e.group("Taxes")
 
@@ -81,10 +81,10 @@ func TestCreateKeyShowsTokenOnceAndStoresHash(t *testing.T) {
 
 	body := html.UnescapeString(string(r.body))
 	for _, want := range []string{
-		`claude mcp add --transport http mailbroker http://localhost:8787/mcp --header "Authorization: Bearer ` + token + `"`,
-		"[mcp_servers.mailbroker]\nurl = \"http://localhost:8787/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + token + "\" }",
+		`claude mcp add --transport http mailbroker http://localhost:8786/mcp --header "Authorization: Bearer ` + token + `"`,
+		"[mcp_servers.mailbroker]\nurl = \"http://localhost:8786/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + token + "\" }",
 		`"type": "remote",`,
-		`"url": "http://localhost:8787/mcp",`,
+		`"url": "http://localhost:8786/mcp",`,
 		`"Authorization": "Bearer ` + token + `"`,
 		"Groups: Boat Project",
 	} {
@@ -115,7 +115,7 @@ func TestCreateKeyShowsTokenOnceAndStoresHash(t *testing.T) {
 
 func TestCreateKeyRequiresName(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	wantStatus(t, "keys page", b.get("/admin/keys"), http.StatusOK)
 	r := b.postForm("/admin/keys", url.Values{"name": {"   "}})
 	wantStatus(t, "create without name", r, http.StatusBadRequest)
@@ -154,7 +154,7 @@ func TestCreatedKeyAuthenticatesWithAgentAPI(t *testing.T) {
 		t.Fatalf("token prefix %q, agentapi wants %q", agentTokenPrefix, agentapi.TokenPrefix)
 	}
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	boat := e.group("Boat Project")
 	token, _ := b.createKey("Claude", boat.ID)
 	srv := e.agentServer()
@@ -211,7 +211,7 @@ func fmtTimeForTest(t any) string {
 
 func TestEditKeyGroups(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	boat, tax := e.group("Boat Project"), e.group("Taxes")
 	b.createKey("Claude", boat.ID)
 	k := e.onlyKey()
@@ -260,12 +260,13 @@ func TestEditKeyGroups(t *testing.T) {
 	}
 }
 
-func TestKeysRequireSessionAndCSRF(t *testing.T) {
+func TestKeysRequireOriginAndCSRF(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
-	anon := e.browser()
-	wantRedirect(t, "keys page signed out", anon.get("/admin/keys"), "/admin/login")
-	wantStatus(t, "create signed out", anon.postForm("/admin/keys", url.Values{"name": {"x"}, "csrf": {"x"}}), http.StatusUnauthorized)
+	b := e.open()
+	wantStatus(t, "create cross-origin", b.do("POST", "/admin/keys", []byte("name=x&csrf="+b.csrf),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": "http://evil.example"}), http.StatusForbidden)
+	wantStatus(t, "create without Origin", b.do("POST", "/admin/keys", []byte("name=x&csrf="+b.csrf),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": ""}), http.StatusForbidden)
 
 	wantStatus(t, "keys page", b.get("/admin/keys"), http.StatusOK)
 	wantStatus(t, "create with wrong CSRF", b.postForm("/admin/keys", url.Values{"name": {"x"}, "csrf": {"wrong"}}), http.StatusForbidden)

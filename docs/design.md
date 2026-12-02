@@ -111,7 +111,7 @@ internal/bizdays/        business-day math
 internal/sync/           backfill, incremental sync, re-match
 internal/admin/          admin handlers, web UI (admin port)
 internal/agentapi/       key auth, MCP tools, REST
-internal/app/            assembles store, sync, admin and agent API on one loopback port
+internal/app/            assembles store, sync, admin and agent API on two loopback ports
 ```
 
 The prototype's `internal/broker`, `internal/config` and `internal/server` (a watch list in `config.json`) were removed in issue 0021. `internal/app` assembles the server for `cmd/mailbroker serve`.

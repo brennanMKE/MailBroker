@@ -1,6 +1,9 @@
 // Package app assembles MailBroker's server components: the encrypted store
 // (keyed from the secrets store), the Gmail sync engine with its background
-// Runner, the agent API handler and the passkey-protected web admin.
+// Runner, the agent API handler and the web admin. The agent API and the admin
+// are served on separate loopback ports (AgentHandler and AdminHandler), so an
+// agent sandbox can allow one and deny the other (docs/design.md, "Trust
+// boundary").
 // cmd/mailbroker serve and the end-to-end test (internal/e2e) build the
 // server through New, so both run the same wiring.
 package app
@@ -47,10 +50,14 @@ type Config struct {
 	SyncInterval time.Duration
 	// AgentOptions configure the agent API handler (e.g. agentapi.WithClock).
 	AgentOptions []agentapi.Option
-	// Port is the loopback port the server listens on. When set, New also
-	// builds the web admin, whose passkey origin is http://localhost:<Port>.
-	// Zero leaves Admin nil (the agent API and sync only).
-	Port int
+	// AgentPort is the loopback port the agent API (/mcp, /api/) listens
+	// on. The admin's MCP client snippets point at it.
+	AgentPort int
+	// AdminPort is the loopback port the web admin listens on. When set,
+	// New also builds the admin, whose origin is http://localhost:<AdminPort>;
+	// AgentPort must then be set too, and differ. Zero leaves Admin nil (the
+	// agent API and sync only).
+	AdminPort int
 	// AdminNow overrides the admin's clock in tests.
 	AdminNow func() time.Time
 	// Logf logs sync progress; nil uses log.Printf.
@@ -65,7 +72,7 @@ type App struct {
 	Runner *mbsync.Runner
 	// Agent serves /mcp and /api/ (see agentapi.Handler).
 	Agent http.Handler
-	// Admin serves /admin/. Nil when Config.Port is zero.
+	// Admin serves /admin/. Nil when Config.AdminPort is zero.
 	Admin *admin.Admin
 
 	logf func(format string, args ...any)
@@ -75,10 +82,13 @@ type App struct {
 }
 
 // New opens the store and builds the syncer, runner, agent handler and (with
-// a Port) the admin. It does not start syncing; call Start.
+// an AdminPort) the admin. It does not start syncing; call Start.
 func New(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Secrets == nil {
 		return nil, errors.New("app: no secrets store")
+	}
+	if cfg.AdminPort > 0 && (cfg.AgentPort <= 0 || cfg.AgentPort == cfg.AdminPort) {
+		return nil, fmt.Errorf("app: the admin port (%d) needs a different agent port (got %d)", cfg.AdminPort, cfg.AgentPort)
 	}
 	gmailConfigured := cfg.OAuth != nil
 	if cfg.OAuth == nil {
@@ -108,8 +118,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if a.logf == nil {
 		a.logf = log.Printf
 	}
-	if cfg.Port > 0 {
-		adm, err := admin.New(ctx, admin.Config{Store: st, Port: cfg.Port, Now: cfg.AdminNow})
+	if cfg.AdminPort > 0 {
+		adm, err := admin.New(ctx, admin.Config{Store: st, Port: cfg.AdminPort, AgentPort: cfg.AgentPort, Now: cfg.AdminNow})
 		if err != nil {
 			st.Close()
 			return nil, err
@@ -167,25 +177,35 @@ func (a *App) accountChanged(_ context.Context, acct store.Account) {
 	}
 }
 
-// Handler is the whole HTTP surface on one loopback port:
+// AgentHandler is the agent port's HTTP surface:
 //
-//   - /admin/ — the web admin (when built), passkey sign-in
 //   - /mcp and /api/ — the agent API, agent keys only
 //   - /healthz — "ok", for launchd checks
-//   - / — redirects to /admin/
 //
-// Every request must carry a loopback Host (localhost, 127.0.0.1 or ::1),
-// which blocks DNS rebinding. Browser pages requested on 127.0.0.1 or ::1
-// are redirected to http://localhost:<port>, because passkeys only work on
-// the localhost origin.
-func (a *App) Handler() http.Handler {
+// Everything else, including /admin/, is 404: the admin lives on its own
+// port, which agent sandboxes must not allow. Every request must carry a
+// loopback Host (localhost, 127.0.0.1 or ::1), which blocks DNS rebinding.
+func (a *App) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", a.Agent)
 	mux.Handle("/api/", a.Agent)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Write([]byte("ok"))
-	})
+	mux.HandleFunc("GET /healthz", healthz)
+	return localOnly(mux)
+}
+
+// AdminHandler is the admin port's HTTP surface:
+//
+//   - /admin/ — the web admin (no login; see docs/design.md "Trust boundary")
+//   - /healthz — "ok"
+//   - / and /favicon.ico — redirects into /admin/
+//
+// /mcp and /api/ are 404 here. Every request must carry a loopback Host,
+// and browser pages requested on 127.0.0.1 or ::1 are redirected to
+// http://localhost:<admin port>, the one origin admin writes accept. With no
+// admin built (AdminPort zero) only /healthz answers.
+func (a *App) AdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
 	if a.Admin != nil {
 		mux.Handle(admin.Prefix+"/", a.Admin)
 		mux.Handle("GET "+admin.Prefix, http.RedirectHandler(admin.Prefix+"/", http.StatusFound))
@@ -195,9 +215,14 @@ func (a *App) Handler() http.Handler {
 	return localOnly(a.toLocalhost(mux))
 }
 
+func healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write([]byte("ok"))
+}
+
 // toLocalhost redirects browser GETs on a loopback IP to the same path on
-// http://localhost:<port>, the only origin passkeys accept. The agent API
-// and /healthz answer on any loopback host.
+// http://localhost:<admin port>, the only origin admin writes accept.
+// /healthz answers on any loopback host.
 func (a *App) toLocalhost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := hostOnly(r.Host)

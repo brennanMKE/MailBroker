@@ -37,7 +37,6 @@ header.top nav { display: flex; gap: .25rem; flex-wrap: wrap; flex: 1; }
 header.top nav a { text-decoration: none; padding: .2rem .6rem; border-radius: 999px; color: var(--ivory); opacity: .85; }
 header.top nav a:hover { opacity: 1; background: #f5eee11a; }
 header.top nav a.active { opacity: 1; background: var(--sage); color: var(--teal); }
-header.top .signout { margin: 0 0 0 auto; }
 
 form { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
 form.stack { flex-direction: column; align-items: stretch; }

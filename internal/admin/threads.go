@@ -197,7 +197,7 @@ func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
 			return di.Before(*dj)
 		})
 	}
-	setRowForms(r, d.Rows, r.URL.RequestURI())
+	setRowForms(a.csrf, d.Rows, r.URL.RequestURI())
 	a.render(w, r, http.StatusOK, "threads.html", View{
 		Title: "Threads · MailBroker", Active: Prefix + "/threads",
 		Flash: flashMessages[q.Get("flash")], Data: threadsView{List: &d},
@@ -205,11 +205,7 @@ func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // setRowForms fills in what each row's dismiss and undo forms need.
-func setRowForms(r *http.Request, rows []threadRow, ret string) {
-	csrf := ""
-	if s, ok := SessionFrom(r.Context()); ok {
-		csrf = s.CSRFToken
-	}
+func setRowForms(csrf string, rows []threadRow, ret string) {
 	for i := range rows {
 		rows[i].CSRF, rows[i].Return = csrf, ret
 	}
@@ -269,7 +265,7 @@ func (a *Admin) threadPage(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Rows = append(d.Rows, row)
 	}
-	setRowForms(r, d.Rows, r.URL.Path)
+	setRowForms(a.csrf, d.Rows, r.URL.Path)
 	msgs, err := a.store.ListThreadMessages(ctx, id)
 	if err != nil {
 		a.pageError(w, "thread messages", err)

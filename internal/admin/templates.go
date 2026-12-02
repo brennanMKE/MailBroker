@@ -21,14 +21,13 @@ var staticFS embed.FS
 
 // View is the data every page template gets. Page-specific data goes in Data.
 type View struct {
-	Title    string
-	Nav      []NavItem
-	Active   string // path of the current page, to highlight its nav entry
-	SignedIn bool
-	CSRF     string // the token for forms ({{template "csrf" .}}) and fetch calls
-	Flash    string // a one-line notice shown above the content
-	Error    string // a one-line error shown above the content
-	Data     any
+	Title  string
+	Nav    []NavItem
+	Active string // path of the current page, to highlight its nav entry
+	CSRF   string // the token for forms ({{template "csrf" .}}) and fetch calls
+	Flash  string // a one-line notice shown above the content
+	Error  string // a one-line error shown above the content
+	Data   any
 }
 
 type pageSet struct {
@@ -84,18 +83,15 @@ func parsePages() (*pageSet, error) {
 }
 
 // render writes page (a file name in templates/, e.g. "groups.html") inside
-// the layout. Signed-in requests get the nav and CSRF token filled in.
+// the layout, with the nav and CSRF token filled in.
 func (a *Admin) render(w http.ResponseWriter, r *http.Request, status int, page string, v View) {
 	t, ok := a.pages.pages[page]
 	if !ok {
 		http.Error(w, "unknown page "+page, http.StatusInternalServerError)
 		return
 	}
-	if s, ok := SessionFrom(r.Context()); ok {
-		v.SignedIn = true
-		v.CSRF = s.CSRFToken
-		v.Nav = sortedNav()
-	}
+	v.CSRF = a.csrf
+	v.Nav = sortedNav()
 	if v.Active == "" {
 		v.Active = r.URL.Path
 	}

@@ -84,7 +84,8 @@ type keysData struct {
 	HaveGroups bool
 }
 
-func (a *Admin) mcpURL() string { return a.origin + "/mcp" }
+// mcpURL is the agent port's MCP endpoint, which the snippets point at.
+func (a *Admin) mcpURL() string { return a.agentURL + "/mcp" }
 
 // mcpSnippets returns MCP client configuration for the streamable HTTP
 // endpoint with token as the bearer key. Formats checked 2026-12-01 against

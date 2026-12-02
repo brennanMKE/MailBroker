@@ -24,8 +24,13 @@ const (
 	envKeychainService = "MAILBROKER_KEYCHAIN_SERVICE"
 )
 
-// defaultPort is the loopback port when the config sets none.
-const defaultPort = 8025
+// Default loopback ports when the config sets none. The agent port serves
+// MCP and REST; the admin port serves the web admin. Agent sandboxes allow
+// the agent port and must not allow the admin port.
+const (
+	defaultPort      = 8025
+	defaultAdminPort = 8026
+)
 
 // Config is the server's file configuration. Everything else (accounts,
 // groups, keys, time zone, holidays) lives in the encrypted database and is
@@ -34,6 +39,7 @@ const defaultPort = 8025
 //
 //	{
 //	  "port": 8025,
+//	  "admin_port": 8026,
 //	  "credentials_file": "~/Library/Application Support/MailBroker/credentials.json",
 //	  "database": "~/Library/Application Support/MailBroker/mailbroker.db",
 //	  "sync_interval": "5m"
@@ -42,8 +48,11 @@ const defaultPort = 8025
 // Paths may start with ~/ and relative paths are resolved against the
 // config file's folder. The server always listens on loopback only.
 type Config struct {
-	// Port is the loopback port for the admin UI, /mcp and /api/.
+	// Port is the agent port: the loopback port for /mcp and /api/.
 	Port int `json:"port,omitempty"`
+	// AdminPort is the loopback port for the web admin (/admin/). It has no
+	// login: agent sandboxes must not be allowed to reach it.
+	AdminPort int `json:"admin_port,omitempty"`
 	// CredentialsFile is the Google OAuth "Desktop app" client JSON.
 	CredentialsFile string `json:"credentials_file,omitempty"`
 	// Database is the SQLCipher database file.
@@ -130,8 +139,11 @@ func (c *Config) resolve(base string) error {
 	if c.Port == 0 {
 		c.Port = defaultPort
 	}
-	if c.Port < 1 || c.Port > 65535 {
-		return fmt.Errorf("port %d is out of range", c.Port)
+	if c.AdminPort == 0 {
+		c.AdminPort = defaultAdminPort
+	}
+	if err := c.checkPorts(); err != nil {
+		return err
 	}
 	dir, err := dataDir()
 	if err != nil {
@@ -160,6 +172,32 @@ func (c *Config) resolve(base string) error {
 		return fmt.Errorf("sync_interval %s is shorter than %s", d, minSyncInterval)
 	}
 	return nil
+}
+
+// checkPorts validates the agent and admin ports.
+func (c *Config) checkPorts() error {
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("port %d is out of range", c.Port)
+	}
+	if c.AdminPort < 1 || c.AdminPort > 65535 {
+		return fmt.Errorf("admin_port %d is out of range", c.AdminPort)
+	}
+	if c.Port == c.AdminPort {
+		return fmt.Errorf("port and admin_port must differ (both %d): the admin must not share the agent port", c.Port)
+	}
+	return nil
+}
+
+// overridePorts applies the serve command's -port and -admin-port flags
+// (zero means "use the config").
+func (c *Config) overridePorts(port, adminPort int) error {
+	if port != 0 {
+		c.Port = port
+	}
+	if adminPort != 0 {
+		c.AdminPort = adminPort
+	}
+	return c.checkPorts()
 }
 
 func expandHome(p string) (string, error) {

@@ -13,9 +13,15 @@ import (
 
 func TestAuditPagePaginatesNewestFirst(t *testing.T) {
 	e := newEnv(t)
-	b, _ := e.setup()
+	b := e.open()
 	ctx := context.Background()
-	// setup wrote admin entries already; add 60 agent calls after them.
+	// One admin entry, then 60 agent calls after it.
+	if _, err := e.store.AppendAudit(ctx, store.AuditEntry{
+		At: e.now(), ActorKind: store.ActorAdmin, ActorName: "admin",
+		Action: "admin.key.create", Args: "Claude Code", Outcome: "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	keyID := int64(7)
 	for i := 0; i < 60; i++ {
 		args, _ := json.Marshal(map[string]any{"group": "Boat", "n": i})
@@ -45,7 +51,7 @@ func TestAuditPagePaginatesNewestFirst(t *testing.T) {
 
 	r = b.get(older)
 	wantStatus(t, "audit page 2", r, http.StatusOK)
-	wantBody(t, "audit page 2", r, `n&#34;:9}`, `n&#34;:0}`, "admin.passkey.register", "first passkey: Laptop", "you", "Newest")
+	wantBody(t, "audit page 2", r, `n&#34;:9}`, `n&#34;:0}`, "admin.key.create", "you", "Newest")
 	dontWantBody(t, "audit page 2", r, `n&#34;:10}`, ">Older<")
 
 	wantStatus(t, "bad before", b.get("/admin/audit?before=x"), http.StatusBadRequest)
