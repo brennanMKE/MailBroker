@@ -144,12 +144,24 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	current, err := s.SchemaVersion(ctx)
+	// Apply every migration not yet recorded, not just those above the max:
+	// branches developed in parallel may land lower-numbered migrations later.
+	applied := map[int]bool{}
+	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_version`)
 	if err != nil {
-		return err
+		return fmt.Errorf("store: read schema_version: %w", err)
 	}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return err
+		}
+		applied[v] = true
+	}
+	rows.Close()
 	for _, m := range migs {
-		if m.version <= current {
+		if applied[m.version] {
 			continue
 		}
 		err := s.inTx(ctx, func(tx *sql.Tx) error {
