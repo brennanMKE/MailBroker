@@ -1,0 +1,10 @@
+{{/* Shared partials, available to every page. */}}
+
+{{/* csrf: the hidden CSRF field every state-changing form must include. */}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
+{{/* flash: the page's one-line notice or error, if any. */}}
+{{define "flash"}}
+{{- if .Flash}}<p class="flash">{{.Flash}}</p>{{end}}
+{{- if .Error}}<p class="flash err">{{.Error}}</p>{{end}}
+{{- end}}

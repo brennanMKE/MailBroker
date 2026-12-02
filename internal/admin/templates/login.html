@@ -1,0 +1,10 @@
+{{define "content"}}
+<section class="card narrow">
+  <h1>Sign in</h1>
+  <p class="sub">Use the passkey you registered for MailBroker.</p>
+  <form class="stack" data-passkey="login" data-begin="/admin/login/begin" data-finish="/admin/login/finish">
+    <button>Sign in with passkey</button>
+    <p class="status" data-status role="status"></p>
+  </form>
+</section>
+{{end}}
