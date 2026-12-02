@@ -1,0 +1,66 @@
+{{define "content"}}
+{{with .Data}}
+<p><a href="/admin/accounts">← Accounts</a></p>
+<h1>Your addresses</h1>
+<p class="sub">Every address that counts as you for <b>{{.Account.Email}}</b>. When a group member writes to any of them, the thread needs your reply. Add the other addresses you receive mail at here (aliases, forwarding addresses, an older address); {{if eq .Account.Provider "imap"}}IMAP can't tell MailBroker about them.{{else}}Gmail's send-as addresses are added for you.{{end}}</p>
+
+<table data-addresses>
+  <thead><tr><th>Address</th><th>From</th><th></th></tr></thead>
+  <tbody>
+    <tr data-address="{{.Account.Email}}"><td>{{.Account.Email}}</td><td class="muted">The account</td><td></td></tr>
+    {{range .Aliases}}
+    <tr data-address="{{.Address}}" data-origin="{{.Origin}}">
+      <td>{{.Address}}</td>
+      {{if eq .Origin "manual"}}
+      <td class="muted">Added by you</td>
+      <td>
+        <form method="post" action="/admin/accounts/{{$.Data.Account.ID}}/addresses/remove">
+          {{template "csrf" $}}
+          <input type="hidden" name="address" value="{{.Address}}">
+          <button class="secondary">Remove</button>
+        </form>
+      </td>
+      {{else}}
+      <td class="muted">Gmail send-as</td>
+      <td><small class="muted">Change it in Gmail's settings</small></td>
+      {{end}}
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+
+<h2>Add an address</h2>
+<form method="post" action="/admin/accounts/{{.Account.ID}}/addresses" data-add-address>
+  {{template "csrf" $}}
+  <label>Email address <input type="email" name="address" value="{{.Form}}" required autocomplete="off" placeholder="you@example.com"></label>
+  <button>Add</button>
+</form>
+
+<h2>Suggested</h2>
+{{if .Suggestions}}
+<p class="sub">You have sent mail from these addresses, but they don't count as you yet. Confirm the ones that are yours. Nothing is added until you do.</p>
+<table data-suggestions>
+  <thead><tr><th>Address</th><th>Messages you sent</th><th>Last sent</th><th></th></tr></thead>
+  <tbody>
+  {{range .Suggestions}}
+    <tr data-suggestion="{{.Address}}">
+      <td>{{.Address}}</td>
+      <td>{{.Messages}}</td>
+      <td class="when">{{fmtTime .LastSent}}</td>
+      <td>
+        <form method="post" action="/admin/accounts/{{$.Data.Account.ID}}/addresses">
+          {{template "csrf" $}}
+          <input type="hidden" name="address" value="{{.Address}}">
+          <input type="hidden" name="suggested" value="1">
+          <button>Confirm</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="sub" data-no-suggestions>No suggestions. MailBroker suggests the From addresses of mail you sent that aren't listed above, as it syncs your mail.</p>
+{{end}}
+{{end}}
+{{end}}

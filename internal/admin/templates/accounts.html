@@ -9,7 +9,8 @@
   <tbody>
   {{range .Accounts}}
     <tr data-account="{{.ID}}">
-      <td>{{.Email}}<br><small class="muted">{{.ProviderLabel}}</small></td>
+      <td>{{.Email}}<br><small class="muted">{{.ProviderLabel}}</small>
+        <br><small><a href="/admin/accounts/{{.ID}}/addresses" data-addresses-link>{{if .Aliases}}{{.Aliases}} other address{{if ne .Aliases 1}}es{{end}}{{else}}Your other addresses{{end}}</a>{{if .Suggested}} · <b>{{.Suggested}} suggested</b>{{end}}</small></td>
       <td>
         <span{{if .Problem}} class="err"{{end}}>{{.StateLabel}}</span>
         {{with .LastError}}<br><small class="err">{{.}}</small>{{end}}
