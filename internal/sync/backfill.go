@@ -338,13 +338,28 @@ func StoreMessage(accountID, threadID int64, m mailsrc.Message) store.Message {
 	for _, a := range m.Attachments {
 		out.Attachments = append(out.Attachments, store.Attachment{Name: a.Name, MIMEType: a.MIMEType, Size: a.Size})
 	}
+	out.Locations = storeLocations(m.Locations)
+	return out
+}
+
+// storeLocations converts a source message's IMAP locations. Nil stays nil,
+// so the stored ones are kept for sources that have none.
+func storeLocations(locs []mailsrc.Location) []store.MessageLocation {
+	if locs == nil {
+		return nil
+	}
+	out := make([]store.MessageLocation, 0, len(locs))
+	for _, l := range locs {
+		out = append(out, store.MessageLocation{Mailbox: l.Mailbox, UIDValidity: l.UIDValidity, UID: l.UID})
+	}
 	return out
 }
 
 // messageFlags are the parts of a source message that change after it
 // arrives.
 func messageFlags(m mailsrc.Message) store.MessageFlags {
-	return store.MessageFlags{FromMe: m.FromMe, Draft: m.Draft, Labels: append([]string(nil), m.Labels...)}
+	return store.MessageFlags{FromMe: m.FromMe, Draft: m.Draft, Labels: append([]string(nil), m.Labels...),
+		Locations: storeLocations(m.Locations)}
 }
 
 // ModelGroup builds the matcher for a stored group's members.

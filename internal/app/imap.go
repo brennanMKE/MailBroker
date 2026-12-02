@@ -48,8 +48,18 @@ func imapSource(ctx context.Context, st *store.Store, sec secrets.Store, acct st
 	}), nil
 }
 
+// locations converts stored IMAP locations for imapsrc.
+func locations(in []store.MessageLocation) []mailsrc.Location {
+	out := make([]mailsrc.Location, 0, len(in))
+	for _, l := range in {
+		out = append(out, mailsrc.Location{Mailbox: l.Mailbox, UIDValidity: l.UIDValidity, UID: l.UID})
+	}
+	return out
+}
+
 // knownMessages returns the imapsrc.SourceConfig.Known function for an
-// account: its stored messages with their thread IDs and threading headers.
+// account: its stored messages with their thread IDs, threading headers,
+// flags and IMAP locations.
 func knownMessages(st *store.Store, accountID int64) func(context.Context) ([]imapsrc.KnownMessage, error) {
 	return func(ctx context.Context) ([]imapsrc.KnownMessage, error) {
 		rows, err := st.ThreadingMessages(ctx, accountID)
@@ -62,6 +72,7 @@ func knownMessages(st *store.Store, accountID int64) func(context.Context) ([]im
 				ID: r.SourceID, ThreadID: r.ThreadSourceID,
 				MessageID: r.MessageID, InReplyTo: r.InReplyTo, References: r.References,
 				Subject: r.Subject, From: r.From, To: r.To, Cc: r.Cc, Date: r.InternalDate,
+				FromMe: r.FromMe, Draft: r.Draft, Labels: r.Labels, Locations: locations(r.Locations),
 			})
 		}
 		return out, nil

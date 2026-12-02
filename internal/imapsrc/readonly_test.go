@@ -14,11 +14,14 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
+
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 )
 
 // readOnlyAPI is every exported function and method in the package. Adding
@@ -37,7 +40,8 @@ var readOnlyAPI = []string{
 	"Client.Close",
 	// The mailsrc.Source adapter (#0033). It holds no Client between calls
 	// and reaches the server only through the methods above plus the
-	// unexported uidsFrom (UID SEARCH UID n:*).
+	// unexported uidsFrom (UID SEARCH UID n:*) and flagsOf (UID FETCH of
+	// FLAGS only, with CHANGEDSINCE under CONDSTORE; #0042).
 	"NewSource",
 	"Source.Profile",
 	"Source.Aliases",
@@ -182,6 +186,52 @@ func syncAll(t *testing.T, c *Client) {
 	}
 }
 
+// followStored runs what Changes does for stored mail (#0042) with every
+// seeded message stored: under CONDSTORE (gmail) a pass after HIGHESTMODSEQ
+// grew, which sends UID FETCH (UID FLAGS) (CHANGEDSINCE n), then in both
+// modes a pass that compares every stored copy (UID FETCH (UID FLAGS)).
+func followStored(t *testing.T, ts *testServer, gmail bool, counts map[string]uint32) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := ts.source(nil).Profile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := decodeCursor(p.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var known []KnownMessage
+	for _, b := range cur.Boxes {
+		for uid := uint32(1); uid <= counts[b.Name]; uid++ {
+			known = append(known, KnownMessage{ID: "stored:" + key(b.Name, uid), ThreadID: "t",
+				Locations: []mailsrc.Location{{Mailbox: b.Name, UIDValidity: b.UIDValidity, UID: uid}}})
+		}
+	}
+	if gmail {
+		ts.modseq.Add(1)
+		ch, err := ts.source(knownList(known...)).Changes(ctx, p.Cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ch.Changed) == 0 {
+			t.Error("CHANGEDSINCE pass reported no flag changes")
+		}
+	}
+	s := ts.source(knownList(known...))
+	s.cfg.RecheckEvery = -1
+	ch, err := s.Changes(ctx, p.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Deleted) != 0 {
+		t.Errorf("full check deleted %v", ch.Deleted)
+	}
+}
+
+// flagsFetch is a flags-only UID FETCH, with CONDSTORE's modifier or not.
+var flagsFetch = regexp.MustCompile(`^\S+ UID FETCH [0-9:,]+ \(UID FLAGS\)( \(CHANGEDSINCE \d+\))?$`)
+
 // readOnlyServer is a server with an INBOX and a Sent mailbox whose
 // messages carry a mix of flags, as Gmail or as a plain IMAP server.
 func readOnlyServer(t *testing.T, gmail bool) *testServer {
@@ -217,6 +267,7 @@ func TestReadOnlyCommands(t *testing.T) {
 				t.Fatalf("HasGmailExtensions = %v", c.HasGmailExtensions())
 			}
 			syncAll(t, c)
+			followStored(t, ts, mode.gmail, map[string]uint32{"INBOX": 7, "Sent": 2})
 
 			cmds := ts.commands()
 			for _, cmd := range cmds {
@@ -232,9 +283,15 @@ func TestReadOnlyCommands(t *testing.T) {
 					t.Errorf("never sent %s; commands: %v", want, cmds)
 				}
 			}
-			sawGmail := false
+			sawGmail, sawFlags, sawChangedSince := false, false, false
 			for _, line := range ts.lines() {
 				if commandName(line) != "UID FETCH" {
+					continue
+				}
+				if m := flagsFetch.FindStringSubmatch(line); m != nil {
+					// Source's own flags fetch (#0042): flags only.
+					sawFlags = true
+					sawChangedSince = sawChangedSince || m[1] != ""
 					continue
 				}
 				if strings.Contains(line, "X-GM-THRID") {
@@ -255,6 +312,12 @@ func TestReadOnlyCommands(t *testing.T) {
 			}
 			if sawGmail != mode.gmail {
 				t.Errorf("Gmail ID fetch sent = %v, want %v", sawGmail, mode.gmail)
+			}
+			if !sawFlags {
+				t.Error("never sent the flags-only UID FETCH")
+			}
+			if sawChangedSince != mode.gmail {
+				t.Errorf("CHANGEDSINCE sent = %v, want %v (only with CONDSTORE)", sawChangedSince, mode.gmail)
 			}
 		})
 	}
@@ -279,6 +342,7 @@ func TestSyncLeavesFlagsUnchanged(t *testing.T) {
 			}
 
 			syncAll(t, dial(t, ts))
+			followStored(t, ts, mode.gmail, counts)
 
 			for box, n := range counts {
 				for uid := uint32(1); uid <= n; uid++ {
