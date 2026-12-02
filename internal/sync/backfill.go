@@ -63,6 +63,7 @@ func (s *Syncer) Backfill(ctx context.Context, acct store.Account, group store.G
 	if err != nil {
 		return res, err
 	}
+	s.refreshAliasesIfStale(ctx, c, acct)
 
 	// Read the history ID before searching, but only for an account that
 	// has none yet.

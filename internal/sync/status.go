@@ -208,7 +208,10 @@ func (r *statusRecomputer) identity(ctx context.Context, accountID int64) (model
 	if err != nil {
 		return model.Identity{}, fmt.Errorf("sync: account %d: %w", accountID, err)
 	}
-	id := model.Identity{Addresses: []string{a.Email}}
+	id, err := AccountIdentity(ctx, r.st, a)
+	if err != nil {
+		return model.Identity{}, err
+	}
 	r.accounts[accountID] = id
 	return id, nil
 }
