@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	gosync "sync"
 
 	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
@@ -19,6 +20,12 @@ import (
 type ClientFunc func(ctx context.Context, acct store.Account) (gmailsrc.Client, error)
 
 // Syncer moves mail from Gmail into the store.
+//
+// Its Gmail work is serialized: Incremental, Backfill, BackfillAccount,
+// ProcessGroupChanges and RematchGroup hold one lock for their whole run, so
+// a group save that backfills inside an admin request never overlaps the
+// background Runner's pass over the same account. RefreshAliases is not
+// covered: it only replaces the alias list.
 type Syncer struct {
 	Store  *store.Store
 	Client ClientFunc
@@ -29,6 +36,8 @@ type Syncer struct {
 	OnThreadsChanged func(ctx context.Context, threadIDs []int64) error
 	// Logf logs progress; nil uses log.Printf.
 	Logf func(format string, args ...any)
+
+	mu gosync.Mutex // serializes the sync entry points listed above
 }
 
 // New returns a Syncer for st that gets account clients from client.

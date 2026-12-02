@@ -56,6 +56,8 @@ type IncrementalResult struct {
 // store.AccountNeedsReconnect and the error is returned; callers should stop
 // syncing the account until it is reconnected.
 func (s *Syncer) Incremental(ctx context.Context, acct store.Account) (IncrementalResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	res, err := s.incremental(ctx, acct)
 	if err != nil && errors.Is(err, gmailsrc.ErrReauth) {
 		if serr := s.Store.SetAccountState(ctx, acct.ID, store.AccountNeedsReconnect, err.Error()); serr != nil {
@@ -170,7 +172,7 @@ func (s *Syncer) fullResync(ctx context.Context, c gmailsrc.Client, acct store.A
 			return res, fmt.Errorf("sync: reset backfill of group %q: %w", g.Name, err)
 		}
 	}
-	ids, err := s.BackfillAccount(ctx, acct)
+	ids, err := s.backfillAccount(ctx, acct)
 	res.ThreadIDs = ids
 	if err != nil {
 		return res, err

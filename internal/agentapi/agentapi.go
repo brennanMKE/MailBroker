@@ -74,8 +74,8 @@ func Handler(st *store.Store, opts ...Option) http.Handler {
 }
 
 // localOnly rejects requests whose Host isn't loopback, which blocks DNS
-// rebinding attacks from web pages open in your browser. (Copied from the
-// prototype internal/server, which 0021 removes.)
+// rebinding attacks from web pages open in your browser. (The server in
+// internal/app applies the same check to every route.)
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)

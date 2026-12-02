@@ -59,6 +59,8 @@ type RematchResult struct {
 // error it stops; the failed group's changes stay queued and are retried by
 // the next call, which is safe because re-matching is idempotent.
 func (s *Syncer) ProcessGroupChanges(ctx context.Context) ([]RematchResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	pending, err := s.Store.PendingGroupChanges(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("sync: pending group changes: %w", err)
@@ -89,7 +91,7 @@ func (s *Syncer) ProcessGroupChanges(ctx context.Context) ([]RematchResult, erro
 		if err != nil {
 			return out, err
 		}
-		res, err := s.RematchGroup(ctx, g, changes)
+		res, err := s.rematchGroup(ctx, g, changes)
 		if err != nil {
 			return out, err
 		}
@@ -106,6 +108,12 @@ func (s *Syncer) ProcessGroupChanges(ctx context.Context) ([]RematchResult, erro
 // group's current row; its members are read from the store. It does not
 // delete the changes from the queue.
 func (s *Syncer) RematchGroup(ctx context.Context, group store.Group, changes []store.GroupChange) (RematchResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rematchGroup(ctx, group, changes)
+}
+
+func (s *Syncer) rematchGroup(ctx context.Context, group store.Group, changes []store.GroupChange) (RematchResult, error) {
 	res := RematchResult{GroupID: group.ID, StartDate: group.StartDate, OldStartDate: group.StartDate}
 	members, err := s.Store.ListMembers(ctx, group.ID)
 	if err != nil {
@@ -240,7 +248,7 @@ func (s *Syncer) backfillChange(ctx context.Context, group store.Group, members,
 			if len(res.Added) == 0 && !earlier {
 				continue // nothing to search; Backfill decides later
 			}
-			br, err := s.Backfill(ctx, acct, group)
+			br, err := s.backfill(ctx, acct, group)
 			if err != nil {
 				return err
 			}

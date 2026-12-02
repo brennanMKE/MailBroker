@@ -162,20 +162,6 @@ func (f *AuthFlow) Finish(ctx context.Context, cfg *oauth2.Config, code string, 
 	return p.EmailAddress, nil
 }
 
-// NewService builds a Gmail client from the saved token, persisting refreshes.
-func NewService(ctx context.Context, cfg *oauth2.Config, tokenFile string) (*gmail.Service, error) {
-	b, err := os.ReadFile(tokenFile)
-	if err != nil {
-		return nil, fmt.Errorf("no token at %s: connect Gmail on the Accounts page of the web admin", tokenFile)
-	}
-	tok := &oauth2.Token{}
-	if err := json.Unmarshal(b, tok); err != nil {
-		return nil, err
-	}
-	save := func(t *oauth2.Token) error { return saveToken(tokenFile, t) }
-	return newService(ctx, cfg, tok, save)
-}
-
 // NewAccountService builds a Gmail service for account from the token in
 // store, writing refreshed tokens back to store. opts are appended to the
 // service options (tests use them to point at a fake Gmail server).
