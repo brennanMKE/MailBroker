@@ -19,6 +19,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -311,7 +312,8 @@ func (ts *testServer) appendMsg(box string, date time.Time, raw string, flags ..
 	}
 }
 
-// flags reads a message's flags over a separate, unrecorded connection.
+// flags reads a message's flags, sorted, over a separate, unrecorded
+// connection.
 func (ts *testServer) flags(box string, uid uint32) []imap.Flag {
 	ts.t.Helper()
 	c, err := imapclient.DialInsecure(ts.backend, nil)
@@ -329,7 +331,10 @@ func (ts *testServer) flags(box string, uid uint32) []imap.Flag {
 	if err != nil || len(bufs) != 1 {
 		ts.t.Fatalf("flags: %v (%d results)", err, len(bufs))
 	}
-	return bufs[0].Flags
+	// imapmemserver keeps flags in a map, so their order varies.
+	flags := bufs[0].Flags
+	slices.Sort(flags)
+	return flags
 }
 
 func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {

@@ -40,7 +40,9 @@ type Tool[In, Out any] struct {
 	// query parameters and (for POST) a JSON body are decoded into In by the
 	// fields' json names.
 	REST string
-	// Write marks a tool that changes state. Tools are read-only by default.
+	// Write marks a tool that changes MailBroker's own state. Tools are
+	// read-only by default. No tool can change the mailbox: the agent API
+	// holds only the store, never a mail connection or credentials (#0036).
 	Write bool
 	// Handler does the work. In must be a struct (use struct{} for no
 	// arguments); Out is returned as JSON.
@@ -89,8 +91,9 @@ type Registry struct {
 }
 
 type registered struct {
-	name string
-	rest string
+	name  string
+	rest  string
+	write bool // Tool.Write: changes MailBroker's own state (never the mailbox)
 	// addMCP adds the tool to s; resolve finds the caller for each call.
 	addMCP func(a *api, s *mcp.Server, resolve principalResolver)
 	// serveREST handles the tool's REST route (Principal already in ctx).
@@ -128,8 +131,9 @@ func Register[In, Out any](r *Registry, t Tool[In, Out]) {
 	}
 	r.names[t.Name] = true
 	r.tools = append(r.tools, registered{
-		name: t.Name,
-		rest: t.REST,
+		name:  t.Name,
+		rest:  t.REST,
+		write: t.Write,
 		addMCP: func(a *api, s *mcp.Server, resolve principalResolver) {
 			mcp.AddTool(s, &mcp.Tool{
 				Name:        t.Name,

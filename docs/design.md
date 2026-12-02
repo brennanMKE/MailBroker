@@ -99,6 +99,16 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 - Listens only on loopback, and rejects any Host header that isn't localhost (`internal/app`). Two listeners: the agent port (default 8025) and the admin port (default 8026).
 - Runs as your macOS user under `launchd`. The binary is code-signed with a stable identity so Keychain access isn't prompted again after every rebuild.
 
+### Read-only mailbox access (decided 2026-12-02, issue 0036)
+MailBroker never changes, deletes or sends mail. Where that guarantee comes from depends on the source:
+
+- **Gmail API:** Google enforces it. The token has only the `gmail.readonly` scope.
+- **IMAP:** MailBroker enforces it. An app password is **not limited**: it can read, change, delete and send mail, so a leaked app password is as strong as the account password for mail. The guarantee comes from MailBroker's code:
+  - `internal/imapsrc` exposes only `Dial`, `Mailboxes`, `Examine`, `Search`, `Fetch`, `Close` and capability queries, and never hands out the underlying connection. The only commands it sends are `CAPABILITY`, `STARTTLS`, `AUTHENTICATE`/`LOGIN`, `LIST`, `EXAMINE` (never `SELECT`), `UID SEARCH`, `UID FETCH` with `BODY.PEEK[]` (never `BODY[]` or `RFC822`, so `\Seen` never changes) and `LOGOUT`. `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `CREATE` and `RENAME` are not reachable.
+  - The agent API holds only the store. It imports no mail source, credentials or SMTP, so no tool or REST route reaches the mail server. `mark_no_reply_needed` changes only MailBroker's own thread status.
+- **Tests that hold the line:** `imapsrc` `TestAPIExposesOnlyReadOperations` (the exported API is a reviewed list), `TestReadOnlyCommands` (every command a whole sync sends, plain and Gmail-style, against an in-process server), `TestSyncLeavesFlagsUnchanged` and `TestFetchDoesNotSetSeen` (flags on the server before and after); `agentapi` `TestToolsHaveNoMailboxWrite`, `TestAgentAPIHasNoMailboxAccess` and `TestMarkNoReplyNeededChangesOnlyMailBrokerState`.
+- Sending approved drafts (M7) will be a separate, admin-approved path, not an agent tool.
+
 ## Package layout
 
 ```

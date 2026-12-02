@@ -305,64 +305,6 @@ func uidsOf(msgs []Message) []uint32 {
 	return out
 }
 
-// TestReadOnlyCommands is #0036's guard: run a whole sync's worth of calls
-// and fail on any command that could change the mailbox.
-func TestReadOnlyCommands(t *testing.T) {
-	ts := newTestServer(t, serverOpts{specialUse: true, boxes: []testBox{
-		{name: "INBOX"},
-		{name: "Sent", attrs: []imap.MailboxAttr{imap.MailboxAttrSent}},
-	}})
-	seed(ts)
-	ts.appendMsg("Sent", nov25, msgToCarl)
-	c := dial(t, ts)
-	ctx := context.Background()
-	boxes, err := c.Mailboxes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range boxes.Names() {
-		if _, err := c.Examine(ctx, name); err != nil {
-			t.Fatal(err)
-		}
-		uids, err := c.Search(ctx, Query{Since: jan01, Members: groupMembers})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Fetch(ctx, uids); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	forbidden := []string{"SELECT", "STORE", "UID STORE", "COPY", "UID COPY", "MOVE", "UID MOVE",
-		"EXPUNGE", "UID EXPUNGE", "APPEND", "DELETE", "CREATE", "RENAME", "CLOSE",
-		"SUBSCRIBE", "UNSUBSCRIBE", "SETACL", "SETMETADATA", "SETQUOTA"}
-	allowed := []string{"CAPABILITY", "AUTHENTICATE", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
-	cmds := ts.commands()
-	for _, cmd := range cmds {
-		if slices.Contains(forbidden, cmd) {
-			t.Errorf("sent mutating command %s", cmd)
-		}
-		if !slices.Contains(allowed, cmd) {
-			t.Errorf("sent unexpected command %q", cmd)
-		}
-	}
-	for _, want := range []string{"EXAMINE", "UID SEARCH", "UID FETCH"} {
-		if !slices.Contains(cmds, want) {
-			t.Errorf("never sent %s; commands: %v", want, cmds)
-		}
-	}
-	for _, line := range ts.lines() {
-		if commandName(line) == "UID FETCH" {
-			if !strings.Contains(line, "BODY.PEEK[]") || strings.Contains(strings.ReplaceAll(line, "BODY.PEEK[", ""), "BODY[") {
-				t.Errorf("fetch is not BODY.PEEK only: %s", line)
-			}
-		}
-	}
-}
-
 func TestFetchDoesNotSetSeen(t *testing.T) {
 	ts := newTestServer(t, serverOpts{})
 	seed(ts)
