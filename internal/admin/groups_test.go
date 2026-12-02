@@ -248,7 +248,7 @@ func (e *testEnv) storedThread(acct store.Account, gmailID, from, subject string
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := e.store.UpsertMessage(ctx, store.Message{AccountID: acct.ID, GmailID: "m-" + gmailID, ThreadID: id,
+	if _, err := e.store.UpsertMessage(ctx, store.Message{AccountID: acct.ID, SourceID: "m-" + gmailID, ThreadID: id,
 		From: from, To: acct.Email, Subject: subject, BodyText: subject,
 		InternalDate: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)}); err != nil {
 		e.t.Fatal(err)

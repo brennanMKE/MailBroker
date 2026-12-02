@@ -99,16 +99,17 @@ func (s *Store) ListHolidays(ctx context.Context) ([]Holiday, error) {
 // SyncState is an account's incremental-sync position.
 type SyncState struct {
 	AccountID int64
-	HistoryID string
+	// Cursor is the mail source's opaque change position (mailsrc.Profile).
+	Cursor    string
 	UpdatedAt time.Time
 }
 
-// GetSyncState returns an account's stored history ID, or ErrNotFound.
+// GetSyncState returns an account's stored change cursor, or ErrNotFound.
 func (s *Store) GetSyncState(ctx context.Context, accountID int64) (SyncState, error) {
 	st := SyncState{AccountID: accountID}
 	var updated int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT history_id, updated_at FROM sync_state WHERE account_id = ?`, accountID).Scan(&st.HistoryID, &updated)
+		`SELECT cursor, updated_at FROM sync_state WHERE account_id = ?`, accountID).Scan(&st.Cursor, &updated)
 	if err != nil {
 		return SyncState{}, notFound(err)
 	}
@@ -116,12 +117,12 @@ func (s *Store) GetSyncState(ctx context.Context, accountID int64) (SyncState, e
 	return st, nil
 }
 
-// SetHistoryID records an account's latest Gmail history ID.
-func (s *Store) SetHistoryID(ctx context.Context, accountID int64, historyID string) error {
+// SetSyncCursor records an account's latest change cursor.
+func (s *Store) SetSyncCursor(ctx context.Context, accountID int64, cursor string) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO sync_state(account_id, history_id, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(account_id) DO UPDATE SET history_id = excluded.history_id, updated_at = excluded.updated_at`,
-		accountID, historyID, toMillis(s.now()))
+		INSERT INTO sync_state(account_id, cursor, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(account_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`,
+		accountID, cursor, toMillis(s.now()))
 	return err
 }
 

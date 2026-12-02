@@ -7,14 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
-	gmail "google.golang.org/api/gmail/v1"
-
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
-	"github.com/brennanMKE/mailbroker/internal/mimetext"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/model"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
@@ -28,24 +24,24 @@ type BackfillResult struct {
 	// group in this run, whether newly stored or already present. 0014 and
 	// 0016 recompute status for these.
 	ThreadIDs []int64
-	// ThreadsSearched counts the threads Gmail search returned.
+	// ThreadsSearched counts the threads the source's search returned.
 	ThreadsSearched int
 	// MessagesFetched counts the full messages fetched and stored.
 	MessagesFetched int
 }
 
 // Backfill stores the group's mail since its start date in the account:
-// it searches Gmail (gmailsrc.BuildQueries) for threads from, to or cc any
-// member, keeps those where a message on or after the start date matches the
-// group locally, fetches the whole thread's messages that are not already
-// stored, and associates the thread with the group.
+// it searches the mail source (mailsrc.Source.Search) for mail from, to or
+// cc any member, keeps the threads where a message on or after the start
+// date matches the group locally, fetches the whole thread's messages that
+// are not already stored, and associates the thread with the group.
 //
 // It is idempotent and resumable: finished threads are recorded per group, so
 // an interrupted run continues where it stopped, and a completed run is
 // skipped until the start date moves earlier or the members change. After
-// the first backfill in an account it records the account's history ID (read
-// before searching, so incremental sync sees anything that arrives during
-// the backfill); an existing history ID is never overwritten.
+// the first backfill in an account it records the account's change cursor
+// (read before searching, so incremental sync sees anything that arrives
+// during the backfill); an existing cursor is never overwritten.
 func (s *Syncer) Backfill(ctx context.Context, acct store.Account, group store.Group) (BackfillResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,21 +61,21 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 	mg := ModelGroup(group.Name, members)
 	key := membersKey(members)
 
-	c, err := s.client(ctx, acct)
+	c, err := s.source(ctx, acct)
 	if err != nil {
 		return res, err
 	}
 	s.refreshAliasesIfStale(ctx, c, acct)
 
-	// Read the history ID before searching, but only for an account that
-	// has none yet.
-	var historyID uint64
+	// Read the cursor before searching, but only for an account that has
+	// none yet.
+	var cursor string
 	if _, err := s.Store.GetSyncState(ctx, acct.ID); errors.Is(err, store.ErrNotFound) {
 		p, err := c.Profile(ctx)
 		if err != nil {
 			return res, fmt.Errorf("sync: profile of %s: %w", acct.Email, err)
 		}
-		historyID = p.HistoryId
+		cursor = p.Cursor
 	} else if err != nil {
 		return res, err
 	}
@@ -87,7 +83,7 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 	if p, err := s.Store.GetBackfillProgress(ctx, acct.ID, group.ID); err == nil &&
 		p.Completed() && p.MembersKey == key && p.StartDate <= group.StartDate {
 		res.Skipped = true
-		return res, s.recordHistoryID(ctx, acct.ID, historyID)
+		return res, s.recordCursor(ctx, acct.ID, cursor)
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return res, err
 	}
@@ -100,26 +96,16 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 		return res, err
 	}
 
-	var threads []string
-	seen := map[string]bool{}
-	for _, q := range gmailsrc.BuildQueries(gmailsrc.Members(addressesAndDomains(members)), start) {
-		ids, err := c.SearchThreads(ctx, q)
-		if err != nil {
-			return res, fmt.Errorf("sync: search for group %q: %w", group.Name, err)
-		}
-		for _, id := range ids {
-			if !seen[id] {
-				seen[id] = true
-				threads = append(threads, id)
-			}
-		}
+	threads, err := s.searchThreads(ctx, c, members, start)
+	if err != nil {
+		return res, fmt.Errorf("sync: search for group %q: %w", group.Name, err)
 	}
 	res.ThreadsSearched = len(threads)
 
 	for _, tid := range threads {
 		if done[tid] {
 			// Finished earlier in this run; it may still belong to the group.
-			if t, err := s.Store.GetThreadByGmailID(ctx, acct.ID, tid); err == nil {
+			if t, err := s.Store.GetThreadBySourceID(ctx, acct.ID, tid); err == nil {
 				if gids, err := s.Store.ThreadGroupIDs(ctx, t.ID); err == nil && containsID(gids, group.ID) {
 					res.ThreadIDs = append(res.ThreadIDs, t.ID)
 				}
@@ -142,7 +128,7 @@ func (s *Syncer) backfill(ctx context.Context, acct store.Account, group store.G
 	if err := s.Store.CompleteBackfill(ctx, acct.ID, group.ID); err != nil {
 		return res, err
 	}
-	if err := s.recordHistoryID(ctx, acct.ID, historyID); err != nil {
+	if err := s.recordCursor(ctx, acct.ID, cursor); err != nil {
 		return res, err
 	}
 	s.logf("sync: backfilled group %q for %s: %d threads searched, %d matched, %d messages fetched",
@@ -186,44 +172,77 @@ func (s *Syncer) backfillAccount(ctx context.Context, acct store.Account) ([]int
 	return out, nil
 }
 
-// backfillThread loads one thread's metadata, and if it matches the group,
-// stores every message not yet stored, refreshes the labels of the rest and
-// associates the thread with the group. It returns the internal thread ID
-// (0 when the thread does not match) and how many messages it fetched.
-func (s *Syncer) backfillThread(ctx context.Context, c gmailsrc.Client, acct store.Account,
-	groupID int64, g model.Group, start time.Time, gmailThreadID string) (int64, int, error) {
-	th, err := c.GetThreadMetadata(ctx, gmailThreadID)
-	if gmailsrc.IsNotFound(err) {
+// searchThreads runs the source search for members since start and returns
+// the matching source thread IDs, each once, in the order found. With no
+// members it searches nothing.
+func (s *Syncer) searchThreads(ctx context.Context, c mailsrc.Source, members []store.Member,
+	start time.Time) ([]string, error) {
+	addrs, domains := addressesAndDomains(members)
+	q := mailsrc.Query{Addresses: addrs, Domains: domains, Since: start}
+	if q.Empty() {
+		return nil, nil
+	}
+	refs, err := c.Search(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range refs {
+		if r.ThreadID == "" {
+			// Header threading (issues 0032, 0033) will assign threads to
+			// sources without native thread IDs; until then such mail
+			// can't be stored.
+			s.logf("sync: skipping message %q without a thread ID", r.ID)
+			continue
+		}
+		if !seen[r.ThreadID] {
+			seen[r.ThreadID] = true
+			out = append(out, r.ThreadID)
+		}
+	}
+	return out, nil
+}
+
+// backfillThread loads one thread's messages (headers only), and if it
+// matches the group, stores every message not yet stored, refreshes the
+// flags of the rest and associates the thread with the group. It returns the
+// internal thread ID (0 when the thread does not match) and how many
+// messages it fetched.
+func (s *Syncer) backfillThread(ctx context.Context, c mailsrc.Source, acct store.Account,
+	groupID int64, g model.Group, start time.Time, sourceThreadID string) (int64, int, error) {
+	msgs, err := c.Thread(ctx, sourceThreadID)
+	if errors.Is(err, mailsrc.ErrNotFound) {
 		return 0, 0, nil // deleted since the search
 	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("sync: thread %s: %w", gmailThreadID, err)
+		return 0, 0, fmt.Errorf("sync: thread %s: %w", sourceThreadID, err)
 	}
-	if !threadMatches(th.Messages, g, start) {
+	if !threadMatches(msgs, g, start) {
 		return 0, 0, nil
 	}
-	threadID, err := s.Store.UpsertThread(ctx, acct.ID, gmailThreadID)
+	threadID, err := s.Store.UpsertThread(ctx, acct.ID, sourceThreadID)
 	if err != nil {
 		return 0, 0, err
 	}
 	fetched := 0
-	for _, meta := range th.Messages {
-		stored, err := s.Store.HasMessage(ctx, acct.ID, meta.Id)
+	for _, meta := range msgs {
+		stored, err := s.Store.HasMessage(ctx, acct.ID, meta.ID)
 		if err != nil {
 			return 0, fetched, err
 		}
 		if stored {
-			if err := s.Store.UpdateMessageLabels(ctx, acct.ID, meta.Id, meta.LabelIds); err != nil {
+			if err := s.Store.UpdateMessageFlags(ctx, acct.ID, meta.ID, messageFlags(meta)); err != nil {
 				return 0, fetched, err
 			}
 			continue
 		}
-		full, err := c.GetFull(ctx, meta.Id)
-		if gmailsrc.IsNotFound(err) {
+		full, err := c.Message(ctx, meta.ID)
+		if errors.Is(err, mailsrc.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return 0, fetched, fmt.Errorf("sync: message %s: %w", meta.Id, err)
+			return 0, fetched, fmt.Errorf("sync: message %s: %w", meta.ID, err)
 		}
 		if _, err := s.Store.UpsertMessage(ctx, StoreMessage(acct.ID, threadID, full)); err != nil {
 			return 0, fetched, err
@@ -238,15 +257,12 @@ func (s *Syncer) backfillThread(ctx context.Context, c gmailsrc.Client, acct sto
 
 // threadMatches reports whether any message (not a draft) dated on or after
 // start has a group member in From, To or Cc.
-func threadMatches(msgs []*gmail.Message, g model.Group, start time.Time) bool {
+func threadMatches(msgs []mailsrc.Message, g model.Group, start time.Time) bool {
 	for _, m := range msgs {
-		if m == nil || hasLabel(m.LabelIds, model.LabelDraft) {
+		if m.Draft || m.Date.Before(start) {
 			continue
 		}
-		if time.UnixMilli(m.InternalDate).Before(start) {
-			continue
-		}
-		if MessageMatches(g, header(m, "From"), header(m, "To"), header(m, "Cc")) {
+		if MessageMatches(g, m.From, m.To, m.Cc) {
 			return true
 		}
 	}
@@ -259,33 +275,41 @@ func MessageMatches(g model.Group, from, to, cc string) bool {
 	return g.MatchAny(AddressList(from)) || g.MatchAny(AddressList(to)) || g.MatchAny(AddressList(cc))
 }
 
-// StoreMessage converts a Gmail message in "full" format into a store
-// message: the headers model.Classify needs, all labels (SENT and DRAFT
-// included), the trimmed plain-text body and attachment metadata.
-func StoreMessage(accountID, threadID int64, m *gmail.Message) store.Message {
-	text, atts := mimetext.Extract(m)
+// StoreMessage converts a full message from the mail source into a store
+// message: the headers model.Classify needs, FromMe and Draft, the
+// provider's labels (display only), the trimmed plain-text body and
+// attachment metadata.
+func StoreMessage(accountID, threadID int64, m mailsrc.Message) store.Message {
 	out := store.Message{
 		AccountID:       accountID,
-		GmailID:         m.Id,
+		SourceID:        m.ID,
 		ThreadID:        threadID,
-		From:            header(m, "From"),
-		To:              header(m, "To"),
-		Cc:              header(m, "Cc"),
-		Subject:         header(m, "Subject"),
-		Date:            header(m, "Date"),
-		MessageIDHeader: header(m, "Message-ID"),
-		InReplyTo:       header(m, "In-Reply-To"),
-		References:      header(m, "References"),
-		ListUnsubscribe: header(m, "List-Unsubscribe"),
-		AutoSubmitted:   header(m, "Auto-Submitted"),
-		Labels:          append([]string(nil), m.LabelIds...),
-		InternalDate:    time.UnixMilli(m.InternalDate),
-		BodyText:        text,
+		From:            m.From,
+		To:              m.To,
+		Cc:              m.Cc,
+		Subject:         m.Subject,
+		Date:            m.DateHeader,
+		MessageIDHeader: m.MessageID,
+		InReplyTo:       m.InReplyTo,
+		References:      m.References,
+		ListUnsubscribe: m.ListUnsubscribe,
+		AutoSubmitted:   m.AutoSubmitted,
+		FromMe:          m.FromMe,
+		Draft:           m.Draft,
+		Labels:          append([]string(nil), m.Labels...),
+		InternalDate:    m.Date,
+		BodyText:        m.Text,
 	}
-	for _, a := range atts {
-		out.Attachments = append(out.Attachments, store.Attachment{Name: a.Filename, MIMEType: a.MimeType, Size: a.Size})
+	for _, a := range m.Attachments {
+		out.Attachments = append(out.Attachments, store.Attachment{Name: a.Name, MIMEType: a.MIMEType, Size: a.Size})
 	}
 	return out
+}
+
+// messageFlags are the parts of a source message that change after it
+// arrives.
+func messageFlags(m mailsrc.Message) store.MessageFlags {
+	return store.MessageFlags{FromMe: m.FromMe, Draft: m.Draft, Labels: append([]string(nil), m.Labels...)}
 }
 
 // ModelGroup builds the matcher for a stored group's members.
@@ -337,36 +361,15 @@ func (s *Syncer) startTime(ctx context.Context, date string) (time.Time, error) 
 	return t, nil
 }
 
-func (s *Syncer) recordHistoryID(ctx context.Context, accountID int64, id uint64) error {
-	if id == 0 {
+func (s *Syncer) recordCursor(ctx context.Context, accountID int64, cursor string) error {
+	if cursor == "" {
 		return nil
 	}
 	// Another sync may have stored one meanwhile; never overwrite it.
 	if _, err := s.Store.GetSyncState(ctx, accountID); !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	return s.Store.SetHistoryID(ctx, accountID, strconv.FormatUint(id, 10))
-}
-
-func header(m *gmail.Message, name string) string {
-	if m == nil || m.Payload == nil {
-		return ""
-	}
-	for _, h := range m.Payload.Headers {
-		if strings.EqualFold(h.Name, name) {
-			return h.Value
-		}
-	}
-	return ""
-}
-
-func hasLabel(labels []string, l string) bool {
-	for _, x := range labels {
-		if x == l {
-			return true
-		}
-	}
-	return false
+	return s.Store.SetSyncCursor(ctx, accountID, cursor)
 }
 
 func containsID(ids []int64, id int64) bool {

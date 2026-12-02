@@ -6,17 +6,17 @@ import (
 	gosync "sync"
 	"time"
 
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
-// DefaultInterval is how often the background loop polls Gmail history.
+// DefaultInterval is how often the background loop polls for changes.
 const DefaultInterval = 5 * time.Minute
 
 // Runner runs the background incremental sync: one loop per connected
 // account, each running a pass immediately and then every Interval.
 //
-// A pass that fails with gmailsrc.ErrReauth marks the account as needing
+// A pass that fails with mailsrc.ErrReauth marks the account as needing
 // reconnect (see Syncer.Incremental) and stops that account's loop; call
 // StartAccount again after it is reconnected. Other errors record the
 // account state store.AccountError and the loop keeps going; the next
@@ -173,7 +173,7 @@ func (r *Runner) pass(ctx context.Context, accountID int64) bool {
 		return false
 	}
 	switch {
-	case errors.Is(err, gmailsrc.ErrReauth):
+	case errors.Is(err, mailsrc.ErrReauth):
 		// Incremental marked the account; pause until reconnected.
 	case err != nil:
 		r.Syncer.logf("sync: pass for %s failed: %v", acct.Email, err)
@@ -188,5 +188,5 @@ func (r *Runner) pass(ctx context.Context, accountID int64) bool {
 	if r.OnPass != nil {
 		r.OnPass(acct, res, err)
 	}
-	return !errors.Is(err, gmailsrc.ErrReauth)
+	return !errors.Is(err, mailsrc.ErrReauth)
 }

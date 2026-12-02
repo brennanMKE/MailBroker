@@ -187,7 +187,7 @@ func TestGetThread(t *testing.T) {
 	ctx := context.Background()
 	// Add a reply with an attachment to the shared thread.
 	if _, err := e.St.UpsertMessage(ctx, store.Message{
-		AccountID: e.Account.ID, ThreadID: e.SharedThread, GmailID: "t-shared-m3",
+		AccountID: e.Account.ID, ThreadID: e.SharedThread, SourceID: "t-shared-m3",
 		From: "Alice <alice@boatyard.com>", To: "me@example.com", Subject: "Re: Mooring invoice",
 		Date: "Mon, 30 Nov 2026 15:00:00 +0000", Labels: []string{"INBOX", "UNREAD"},
 		InternalDate: testNow.Add(-24 * time.Hour), BodyText: "Receipt attached.",

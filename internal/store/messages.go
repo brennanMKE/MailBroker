@@ -9,12 +9,13 @@ import (
 	"time"
 )
 
-// Thread is a Gmail thread in one account. ID is MailBroker's internal ID;
-// GmailID is Gmail's thread ID (unique per account).
+// Thread is a thread in one account. ID is MailBroker's internal ID;
+// SourceID is the mail source's thread ID (unique per account, opaque; see
+// internal/mailsrc).
 type Thread struct {
 	ID            int64
 	AccountID     int64
-	GmailID       string
+	SourceID      string
 	Subject       string
 	LastMessageAt time.Time
 }
@@ -26,12 +27,13 @@ type Attachment struct {
 	Size     int64
 }
 
-// Message is a stored Gmail message. ID is internal; GmailID is Gmail's
-// message ID (unique per account). ThreadID is the internal thread ID.
+// Message is a stored message. ID is internal; SourceID is the mail
+// source's message ID (unique per account, opaque). ThreadID is the internal
+// thread ID.
 type Message struct {
 	ID              int64
 	AccountID       int64
-	GmailID         string
+	SourceID        string
 	ThreadID        int64
 	From            string
 	To              string
@@ -43,13 +45,21 @@ type Message struct {
 	References      string // raw References header
 	ListUnsubscribe string
 	AutoSubmitted   string
-	Labels          []string
-	InternalDate    time.Time
-	BodyText        string
-	Attachments     []Attachment
+	// FromMe is true when the account owner sent the message, as the
+	// source reported it at sync time. Status uses it, never Labels.
+	FromMe bool
+	// Draft is true for an unsent draft, which status ignores.
+	Draft bool
+	// Labels are the provider's own labels or flags (Gmail label IDs),
+	// for display only.
+	Labels       []string
+	InternalDate time.Time
+	BodyText     string
+	Attachments  []Attachment
 }
 
-// HasLabel reports whether the message carries the Gmail label ID.
+// HasLabel reports whether the message carries the provider label or flag.
+// It is for display only; use FromMe and Draft for status.
 func (m Message) HasLabel(label string) bool {
 	for _, l := range m.Labels {
 		if l == label {
@@ -59,30 +69,30 @@ func (m Message) HasLabel(label string) bool {
 	return false
 }
 
-// UpsertThread creates the thread (account, Gmail ID) if it doesn't exist and
-// returns its internal ID. Subject and LastMessageAt are kept up to date by
-// UpsertMessage.
-func (s *Store) UpsertThread(ctx context.Context, accountID int64, gmailThreadID string) (int64, error) {
-	if gmailThreadID == "" {
-		return 0, fmt.Errorf("store: thread gmail id is required")
+// UpsertThread creates the thread (account, source thread ID) if it doesn't
+// exist and returns its internal ID. Subject and LastMessageAt are kept up to
+// date by UpsertMessage.
+func (s *Store) UpsertThread(ctx context.Context, accountID int64, sourceThreadID string) (int64, error) {
+	if sourceThreadID == "" {
+		return 0, fmt.Errorf("store: thread source id is required")
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO threads(account_id, gmail_id) VALUES (?, ?) ON CONFLICT(account_id, gmail_id) DO NOTHING`,
-		accountID, gmailThreadID); err != nil {
+		`INSERT INTO threads(account_id, source_id) VALUES (?, ?) ON CONFLICT(account_id, source_id) DO NOTHING`,
+		accountID, sourceThreadID); err != nil {
 		return 0, fmt.Errorf("store: upsert thread: %w", err)
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM threads WHERE account_id = ? AND gmail_id = ?`, accountID, gmailThreadID).Scan(&id)
+		`SELECT id FROM threads WHERE account_id = ? AND source_id = ?`, accountID, sourceThreadID).Scan(&id)
 	return id, notFound(err)
 }
 
-const threadCols = `id, account_id, gmail_id, subject, last_message_at`
+const threadCols = `id, account_id, source_id, subject, last_message_at`
 
 func scanThread(row interface{ Scan(...any) error }) (Thread, error) {
 	var t Thread
 	var last int64
-	if err := row.Scan(&t.ID, &t.AccountID, &t.GmailID, &t.Subject, &last); err != nil {
+	if err := row.Scan(&t.ID, &t.AccountID, &t.SourceID, &t.Subject, &last); err != nil {
 		return Thread{}, notFound(err)
 	}
 	t.LastMessageAt = fromMillis(last)
@@ -94,10 +104,10 @@ func (s *Store) GetThread(ctx context.Context, id int64) (Thread, error) {
 	return scanThread(s.db.QueryRowContext(ctx, `SELECT `+threadCols+` FROM threads WHERE id = ?`, id))
 }
 
-// GetThreadByGmailID returns a thread by account and Gmail thread ID.
-func (s *Store) GetThreadByGmailID(ctx context.Context, accountID int64, gmailID string) (Thread, error) {
+// GetThreadBySourceID returns a thread by account and source thread ID.
+func (s *Store) GetThreadBySourceID(ctx context.Context, accountID int64, sourceID string) (Thread, error) {
 	return scanThread(s.db.QueryRowContext(ctx,
-		`SELECT `+threadCols+` FROM threads WHERE account_id = ? AND gmail_id = ?`, accountID, gmailID))
+		`SELECT `+threadCols+` FROM threads WHERE account_id = ? AND source_id = ?`, accountID, sourceID))
 }
 
 // DeleteThread removes a thread with its messages and status rows.
@@ -106,11 +116,11 @@ func (s *Store) DeleteThread(ctx context.Context, id int64) error {
 }
 
 // UpsertMessage inserts or replaces a message identified by (AccountID,
-// GmailID), with its attachments, and refreshes the thread summary. m.ThreadID
+// SourceID), with its attachments, and refreshes the thread summary. m.ThreadID
 // must be an internal thread ID from UpsertThread. It returns the message ID.
 func (s *Store) UpsertMessage(ctx context.Context, m Message) (int64, error) {
-	if m.GmailID == "" || m.ThreadID == 0 {
-		return 0, fmt.Errorf("store: message needs a gmail id and thread id")
+	if m.SourceID == "" || m.ThreadID == 0 {
+		return 0, fmt.Errorf("store: message needs a source id and thread id")
 	}
 	labels, err := json.Marshal(nonNil(m.Labels))
 	if err != nil {
@@ -119,28 +129,28 @@ func (s *Store) UpsertMessage(ctx context.Context, m Message) (int64, error) {
 	var id int64
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO messages(account_id, gmail_id, thread_id, from_header, to_header, cc_header,
-				subject, date_header, message_id_header, in_reply_to, references_header,
-				list_unsubscribe, auto_submitted, labels, internal_date, body_text)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(account_id, gmail_id) DO UPDATE SET
+			INSERT INTO messages(account_id, source_id, thread_id, from_header, to_header, cc_header,
+				subject, date_header, message_id_header, in_reply_to, references_header, list_unsubscribe, auto_submitted,
+				from_me, draft, labels, internal_date, body_text)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(account_id, source_id) DO UPDATE SET
 				thread_id = excluded.thread_id, from_header = excluded.from_header,
 				to_header = excluded.to_header, cc_header = excluded.cc_header,
 				subject = excluded.subject, date_header = excluded.date_header,
 				message_id_header = excluded.message_id_header,
 				in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
 				list_unsubscribe = excluded.list_unsubscribe, auto_submitted = excluded.auto_submitted,
-				labels = excluded.labels, internal_date = excluded.internal_date,
+				from_me = excluded.from_me, draft = excluded.draft, labels = excluded.labels, internal_date = excluded.internal_date,
 				body_text = excluded.body_text`,
-			m.AccountID, m.GmailID, m.ThreadID, m.From, m.To, m.Cc, m.Subject, m.Date,
-			m.MessageIDHeader, m.InReplyTo, m.References, m.ListUnsubscribe, m.AutoSubmitted, string(labels),
+			m.AccountID, m.SourceID, m.ThreadID, m.From, m.To, m.Cc, m.Subject, m.Date,
+			m.MessageIDHeader, m.InReplyTo, m.References, m.ListUnsubscribe, m.AutoSubmitted, m.FromMe, m.Draft, string(labels),
 			toMillis(m.InternalDate), m.BodyText)
 		if err != nil {
 			return err
 		}
 		// SQLite 3.33 (bundled by the driver) has no RETURNING.
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE account_id = ? AND gmail_id = ?`,
-			m.AccountID, m.GmailID).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE account_id = ? AND source_id = ?`,
+			m.AccountID, m.SourceID).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, id); err != nil {
@@ -173,29 +183,37 @@ func refreshThread(ctx context.Context, tx *sql.Tx, threadID int64) error {
 	return err
 }
 
-// UpdateMessageLabels replaces a message's Gmail labels.
-func (s *Store) UpdateMessageLabels(ctx context.Context, accountID int64, gmailID string, labels []string) error {
-	b, err := json.Marshal(nonNil(labels))
+// MessageFlags are the parts of a message that change after it arrives.
+type MessageFlags struct {
+	FromMe bool
+	Draft  bool
+	Labels []string
+}
+
+// UpdateMessageFlags replaces a message's from_me, draft and labels.
+func (s *Store) UpdateMessageFlags(ctx context.Context, accountID int64, sourceID string, f MessageFlags) error {
+	b, err := json.Marshal(nonNil(f.Labels))
 	if err != nil {
 		return err
 	}
 	return execOne(ctx, s.db,
-		`UPDATE messages SET labels = ? WHERE account_id = ? AND gmail_id = ?`, string(b), accountID, gmailID)
+		`UPDATE messages SET from_me = ?, draft = ?, labels = ? WHERE account_id = ? AND source_id = ?`,
+		f.FromMe, f.Draft, string(b), accountID, sourceID)
 }
 
-// DeleteMessage removes a message by account and Gmail ID, and refreshes its
+// DeleteMessage removes a message by account and source ID, and refreshes its
 // thread. The thread row is kept even if it becomes empty.
-func (s *Store) DeleteMessage(ctx context.Context, accountID int64, gmailID string) error {
+func (s *Store) DeleteMessage(ctx context.Context, accountID int64, sourceID string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var threadID int64
 		err := tx.QueryRowContext(ctx,
-			`SELECT thread_id FROM messages WHERE account_id = ? AND gmail_id = ?`,
-			accountID, gmailID).Scan(&threadID)
+			`SELECT thread_id FROM messages WHERE account_id = ? AND source_id = ?`,
+			accountID, sourceID).Scan(&threadID)
 		if err != nil {
 			return notFound(err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM messages WHERE account_id = ? AND gmail_id = ?`, accountID, gmailID); err != nil {
+			`DELETE FROM messages WHERE account_id = ? AND source_id = ?`, accountID, sourceID); err != nil {
 			return err
 		}
 		return refreshThread(ctx, tx, threadID)
@@ -203,23 +221,25 @@ func (s *Store) DeleteMessage(ctx context.Context, accountID int64, gmailID stri
 }
 
 // HasMessage reports whether a message is already stored.
-func (s *Store) HasMessage(ctx context.Context, accountID int64, gmailID string) (bool, error) {
+func (s *Store) HasMessage(ctx context.Context, accountID int64, sourceID string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM messages WHERE account_id = ? AND gmail_id = ?`, accountID, gmailID).Scan(&n)
+		`SELECT count(*) FROM messages WHERE account_id = ? AND source_id = ?`, accountID, sourceID).Scan(&n)
 	return n > 0, err
 }
 
-const messageCols = `id, account_id, gmail_id, thread_id, from_header, to_header, cc_header, subject,
-	date_header, message_id_header, in_reply_to, references_header, list_unsubscribe, auto_submitted, labels, internal_date, body_text`
+const messageCols = `id, account_id, source_id, thread_id, from_header, to_header, cc_header, subject,
+	date_header, message_id_header, in_reply_to, references_header, list_unsubscribe, auto_submitted,
+	from_me, draft, labels,
+	internal_date, body_text`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var labels string
 	var internal int64
-	if err := row.Scan(&m.ID, &m.AccountID, &m.GmailID, &m.ThreadID, &m.From, &m.To, &m.Cc,
+	if err := row.Scan(&m.ID, &m.AccountID, &m.SourceID, &m.ThreadID, &m.From, &m.To, &m.Cc,
 		&m.Subject, &m.Date, &m.MessageIDHeader, &m.InReplyTo, &m.References, &m.ListUnsubscribe, &m.AutoSubmitted,
-		&labels, &internal, &m.BodyText); err != nil {
+		&m.FromMe, &m.Draft, &labels, &internal, &m.BodyText); err != nil {
 		return Message{}, notFound(err)
 	}
 	if err := json.Unmarshal([]byte(labels), &m.Labels); err != nil {
@@ -240,10 +260,11 @@ func (s *Store) GetMessage(ctx context.Context, id int64) (Message, error) {
 	return m, s.loadAttachments(ctx, []*Message{&m})
 }
 
-// GetMessageByGmailID returns a message with attachments by account and Gmail ID.
-func (s *Store) GetMessageByGmailID(ctx context.Context, accountID int64, gmailID string) (Message, error) {
+// GetMessageBySourceID returns a message with attachments by account and
+// source message ID.
+func (s *Store) GetMessageBySourceID(ctx context.Context, accountID int64, sourceID string) (Message, error) {
 	m, err := scanMessage(s.db.QueryRowContext(ctx,
-		`SELECT `+messageCols+` FROM messages WHERE account_id = ? AND gmail_id = ?`, accountID, gmailID))
+		`SELECT `+messageCols+` FROM messages WHERE account_id = ? AND source_id = ?`, accountID, sourceID))
 	if err != nil {
 		return Message{}, err
 	}

@@ -85,10 +85,10 @@ func (s *Store) StartBackfill(ctx context.Context, accountID, groupID int64, sta
 	return s.GetBackfillProgress(ctx, accountID, groupID)
 }
 
-// BackfillThreadsDone returns the Gmail thread IDs the current run has finished.
+// BackfillThreadsDone returns the source thread IDs the current run has finished.
 func (s *Store) BackfillThreadsDone(ctx context.Context, accountID, groupID int64) (map[string]bool, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT gmail_thread_id FROM backfill_threads WHERE account_id = ? AND group_id = ?`, accountID, groupID)
+		`SELECT source_thread_id FROM backfill_threads WHERE account_id = ? AND group_id = ?`, accountID, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +106,11 @@ func (s *Store) BackfillThreadsDone(ctx context.Context, accountID, groupID int6
 
 // MarkBackfillThreadDone records that the current run finished a thread.
 // Marking a thread twice is a no-op.
-func (s *Store) MarkBackfillThreadDone(ctx context.Context, accountID, groupID int64, gmailThreadID string) error {
+func (s *Store) MarkBackfillThreadDone(ctx context.Context, accountID, groupID int64, sourceThreadID string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO backfill_threads(account_id, group_id, gmail_thread_id) VALUES (?, ?, ?)
-			ON CONFLICT DO NOTHING`, accountID, groupID, gmailThreadID)
+			INSERT INTO backfill_threads(account_id, group_id, source_thread_id) VALUES (?, ?, ?)
+			ON CONFLICT DO NOTHING`, accountID, groupID, sourceThreadID)
 		if err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func (s *Store) CompleteBackfill(ctx context.Context, accountID, groupID int64) 
 }
 
 // ResetBackfill forgets a group's backfill progress in every account, so the
-// next Backfill runs in full (e.g. after the history ID expired).
+// next Backfill runs in full (e.g. after the change cursor expired).
 func (s *Store) ResetBackfill(ctx context.Context, groupID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM backfill_progress WHERE group_id = ?`, groupID)
 	return err

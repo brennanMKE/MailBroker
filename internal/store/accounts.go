@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 )
 
-// AccountState is a connected Gmail account's health.
+// AccountState is a connected account's health.
 type AccountState string
 
 const (
@@ -18,43 +20,114 @@ const (
 	AccountDisconnected   AccountState = "disconnected"
 )
 
-// Account is a connected Gmail account.
+// Account is a connected mail account.
 type Account struct {
-	ID        int64
-	Email     string
+	ID    int64
+	Email string
+	// Provider says how the account reads mail. Accounts created before
+	// providers existed are mailsrc.ProviderGmailAPI.
+	Provider mailsrc.Provider
+	// IMAP holds the connection settings of a mailsrc.ProviderIMAP account;
+	// it is empty for other providers. The password is in the Keychain.
+	IMAP      IMAPSettings
 	State     AccountState
 	LastError string
 	CreatedAt time.Time
 }
 
-const accountCols = `id, email, state, last_error, created_at`
+// IMAPTLS is how an IMAP connection is secured. Plaintext is not an option.
+type IMAPTLS string
+
+const (
+	// IMAPTLSImplicit is TLS from the first byte, usually on port 993.
+	IMAPTLSImplicit IMAPTLS = "tls"
+	// IMAPTLSStartTLS upgrades a plain connection with STARTTLS, usually on
+	// port 143.
+	IMAPTLSStartTLS IMAPTLS = "starttls"
+)
+
+// IMAPSettings are what an IMAP account needs to connect, besides its
+// password.
+type IMAPSettings struct {
+	Host     string
+	Port     int
+	Username string
+	TLS      IMAPTLS
+}
+
+func (c IMAPSettings) validate() error {
+	switch {
+	case strings.TrimSpace(c.Host) == "":
+		return fmt.Errorf("store: IMAP host is required")
+	case c.Port <= 0 || c.Port > 65535:
+		return fmt.Errorf("store: IMAP port %d is out of range", c.Port)
+	case strings.TrimSpace(c.Username) == "":
+		return fmt.Errorf("store: IMAP username is required")
+	case c.TLS != IMAPTLSImplicit && c.TLS != IMAPTLSStartTLS:
+		return fmt.Errorf("store: IMAP TLS mode %q must be %q or %q", c.TLS, IMAPTLSImplicit, IMAPTLSStartTLS)
+	}
+	return nil
+}
+
+const accountCols = `id, email, provider, imap_host, imap_port, imap_username, imap_tls,
+	state, last_error, created_at`
 
 func scanAccount(row interface{ Scan(...any) error }) (Account, error) {
 	var a Account
 	var created int64
-	var state string
-	if err := row.Scan(&a.ID, &a.Email, &state, &a.LastError, &created); err != nil {
+	var state, provider, tls string
+	if err := row.Scan(&a.ID, &a.Email, &provider, &a.IMAP.Host, &a.IMAP.Port, &a.IMAP.Username, &tls,
+		&state, &a.LastError, &created); err != nil {
 		return Account{}, notFound(err)
 	}
+	a.Provider = mailsrc.Provider(provider)
+	a.IMAP.TLS = IMAPTLS(tls)
 	a.State = AccountState(state)
 	a.CreatedAt = fromMillis(created)
 	return a, nil
 }
 
-// CreateAccount adds an account in the connected state.
+// CreateAccount adds a Gmail API account in the connected state.
 func (s *Store) CreateAccount(ctx context.Context, email string) (Account, error) {
+	return s.createAccount(ctx, email, mailsrc.ProviderGmailAPI, IMAPSettings{})
+}
+
+// CreateIMAPAccount adds an IMAP account in the connected state. The caller
+// stores its password in the Keychain.
+func (s *Store) CreateIMAPAccount(ctx context.Context, email string, imap IMAPSettings) (Account, error) {
+	if err := imap.validate(); err != nil {
+		return Account{}, err
+	}
+	return s.createAccount(ctx, email, mailsrc.ProviderIMAP, imap)
+}
+
+func (s *Store) createAccount(ctx context.Context, email string, p mailsrc.Provider, imap IMAPSettings) (Account, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return Account{}, fmt.Errorf("store: account email is required")
 	}
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO accounts(email, state, created_at) VALUES (?, ?, ?)`,
-		email, AccountConnected, toMillis(s.now()))
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO accounts(email, provider, imap_host, imap_port, imap_username, imap_tls, state, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		email, p, strings.TrimSpace(imap.Host), imap.Port, strings.TrimSpace(imap.Username), imap.TLS,
+		AccountConnected, toMillis(s.now()))
 	if err != nil {
 		return Account{}, fmt.Errorf("store: create account: %w", err)
 	}
 	id, _ := res.LastInsertId()
 	return s.GetAccount(ctx, id)
+}
+
+// SetIMAPSettings replaces an IMAP account's connection settings. It fails
+// for an account of another provider.
+func (s *Store) SetIMAPSettings(ctx context.Context, id int64, imap IMAPSettings) error {
+	if err := imap.validate(); err != nil {
+		return err
+	}
+	return execOne(ctx, s.db, `
+		UPDATE accounts SET imap_host = ?, imap_port = ?, imap_username = ?, imap_tls = ?
+		WHERE id = ? AND provider = ?`,
+		strings.TrimSpace(imap.Host), imap.Port, strings.TrimSpace(imap.Username), imap.TLS, id, mailsrc.ProviderIMAP)
 }
 
 // GetAccount returns an account by ID.

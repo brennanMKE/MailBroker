@@ -18,39 +18,25 @@ const (
 	StatusDismissed Status = "dismissed"
 )
 
-// Gmail system labels the classifier looks at.
-const (
-	LabelSent  = "SENT"
-	LabelDraft = "DRAFT"
-)
-
 // Msg is the subset of a stored message the classifier needs. Sync maps
 // stored rows onto it. Address fields hold header values; each element
-// may be a bare address or `"Name" <addr>`.
+// may be a bare address or `"Name" <addr>`. Nothing here depends on a mail
+// provider: FromMe and Draft are set by the mail source at sync time.
 type Msg struct {
-	ID              string
-	From            string
-	To              []string
-	Cc              []string
-	Labels          []string
+	ID   string
+	From string
+	To   []string
+	Cc   []string
+	// FromMe is true when the account owner sent the message (Gmail's SENT
+	// label, or IMAP's Sent mailbox). It covers send-as aliases, which the
+	// From header alone may not.
+	FromMe bool
+	// Draft is true for an unsent draft; Classify ignores drafts.
+	Draft           bool
 	Date            time.Time
 	ListUnsubscribe string // List-Unsubscribe header, empty when absent
 	AutoSubmitted   string // Auto-Submitted header, empty when absent
 }
-
-// HasLabel reports whether the message carries the Gmail label.
-func (m Msg) HasLabel(label string) bool {
-	for _, l := range m.Labels {
-		if l == label {
-			return true
-		}
-	}
-	return false
-}
-
-// FromMe reports whether the message was sent by the account owner. Any
-// message with the SENT label counts, which covers send-as aliases.
-func (m Msg) FromMe() bool { return m.HasLabel(LabelSent) }
 
 // Recipients returns To followed by Cc.
 func (m Msg) Recipients() []string {
@@ -125,7 +111,7 @@ type Result struct {
 func Classify(thread []Msg, g Group, me Identity) Result {
 	msgs := make([]Msg, 0, len(thread))
 	for _, m := range thread {
-		if !m.HasLabel(LabelDraft) {
+		if !m.Draft {
 			msgs = append(msgs, m)
 		}
 	}
@@ -134,7 +120,7 @@ func Classify(thread []Msg, g Group, me Identity) Result {
 	lastMember, lastMine := -1, -1
 	for i, m := range msgs {
 		switch {
-		case m.FromMe():
+		case m.FromMe:
 			lastMine = i
 		case g.Match(m.From):
 			lastMember = i

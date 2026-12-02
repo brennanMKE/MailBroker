@@ -24,7 +24,7 @@ func TestDeleteGroupAndPurge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, GmailID: "m" + gid, ThreadID: id,
+		if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, SourceID: "m" + gid, ThreadID: id,
 			From: "a@boat.com", To: "me@mine.com", Subject: subject, BodyText: subject + " body",
 			InternalDate: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
 			t.Fatal(err)

@@ -82,8 +82,8 @@ func (f *threadFixture) thread(group int64, subject string, msgs ...fmsg) int64 
 			labels = []string{"SENT"}
 		}
 		if _, err := f.e.store.UpsertMessage(f.ctx, store.Message{
-			AccountID: f.account, GmailID: fmt.Sprintf("m%d-%d", f.n, i), ThreadID: id,
-			From: m.from, To: m.to, Subject: subject, InternalDate: m.at, Labels: labels,
+			AccountID: f.account, SourceID: fmt.Sprintf("m%d-%d", f.n, i), ThreadID: id,
+			From: m.from, To: m.to, Subject: subject, InternalDate: m.at, Labels: labels, FromMe: m.from == threadsMe,
 			BodyText: m.body, Attachments: m.attach,
 		}); err != nil {
 			t.Fatal(err)
@@ -316,7 +316,7 @@ func TestGmailThreadURLAndParticipants(t *testing.T) {
 		t.Errorf("gmailThreadURL = %s", got)
 	}
 	msgs := []store.Message{
-		{From: threadsMe, To: "Ann <ann@boat.example>, bob@boat.example", Labels: []string{"SENT"}},
+		{From: threadsMe, To: "Ann <ann@boat.example>, bob@boat.example", FromMe: true, Labels: []string{"SENT"}},
 		{From: "Cy <cy@boat.example>", To: "ME@example.com", Cc: "ann@boat.example"},
 	}
 	if got := participants(msgs, threadsMe); got != "Cy, Ann, bob@boat.example" {

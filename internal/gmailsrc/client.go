@@ -88,9 +88,9 @@ func (c *client) Search(ctx context.Context, q string) ([]string, error) {
 }
 
 // ThreadHeaders are the headers GetThreadMetadata asks Gmail for: what
-// group matching and the status classifier need.
+// group matching, the status classifier and header threading need.
 var ThreadHeaders = []string{"From", "To", "Cc", "Subject", "Date",
-	"Message-ID", "List-Unsubscribe", "Auto-Submitted"}
+	"Message-ID", "In-Reply-To", "References", "List-Unsubscribe", "Auto-Submitted"}
 
 func (c *client) SearchThreads(ctx context.Context, q string) ([]string, error) {
 	var ids []string

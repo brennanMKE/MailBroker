@@ -88,7 +88,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		must(err)
 		for i, m := range msgs {
 			m.AccountID, m.ThreadID = e.Account.ID, id
-			m.GmailID = gmailID + "-m" + string(rune('1'+i))
+			m.SourceID = gmailID + "-m" + string(rune('1'+i))
 			_, err := st.UpsertMessage(ctx, m)
 			must(err)
 		}
@@ -114,7 +114,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 		store.Message{
 			From: "me@example.com", To: "alice@boatyard.com", Cc: "bob@cpa.example",
-			Subject: "Re: Mooring invoice", Labels: []string{"SENT"}, InternalDate: h(48 * time.Hour),
+			Subject: "Re: Mooring invoice", FromMe: true, Labels: []string{"SENT"}, InternalDate: h(48 * time.Hour),
 			BodyText: "Thanks, paying this week.",
 		},
 	)

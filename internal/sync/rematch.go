@@ -9,8 +9,8 @@ package sync
 //     match lose their thread_group_status row, and a thread left in no group
 //     is deleted with its messages.
 //   - Added members, or a start date moved earlier: stored threads in any
-//     group that now match are associated locally, then Gmail is searched for
-//     only the new members (or, for an earlier start date, for every member
+//     group that now match are associated locally, then the mail source is
+//     searched for only the new members (or, for an earlier start date, for every member
 //     from the new date) and the new threads are stored.
 //   - Status is then recomputed for the group.
 
@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
 	"github.com/brennanMKE/mailbroker/internal/model"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
@@ -46,7 +45,7 @@ type RematchResult struct {
 	// and were deleted with their messages.
 	ThreadsPurged int
 	// Backfilled are the threads associated with the group by searching
-	// Gmail, in any account.
+	// the mail source, in any account.
 	Backfilled []int64
 	// FullBackfill is true when an account had no completed backfill for the
 	// group's previous members, so the regular full Backfill ran instead of
@@ -224,7 +223,7 @@ func (s *Syncer) rematchStored(ctx context.Context, groupID int64, g model.Group
 	return nil
 }
 
-// backfillChange searches Gmail in every account for what the change added.
+// backfillChange searches the mail source of every account for what the change added.
 // It is scoped when the account's last completed backfill covered exactly
 // the previous members: only the added members are searched from the start
 // date, or, when the start date moved before what was covered, every member
@@ -286,44 +285,37 @@ func (s *Syncer) backfillChange(ctx context.Context, group store.Group, members,
 
 // backfillMembers searches one account for threads involving search members
 // since start, and stores and associates those that match g. Threads already
-// in the group are skipped without a Gmail call. It returns the threads it
+// in the group are skipped without fetching them. It returns the threads it
 // associated.
 func (s *Syncer) backfillMembers(ctx context.Context, acct store.Account, groupID int64, g model.Group,
 	search []store.Member, start time.Time) ([]int64, error) {
-	c, err := s.client(ctx, acct)
+	c, err := s.source(ctx, acct)
 	if err != nil {
 		return nil, err
 	}
+	tids, err := s.searchThreads(ctx, c, search, start)
+	if err != nil {
+		return nil, fmt.Errorf("sync: search for group %q: %w", g.Name, err)
+	}
 	var out []int64
-	seen := map[string]bool{}
-	for _, q := range gmailsrc.BuildQueries(gmailsrc.Members(addressesAndDomains(search)), start) {
-		tids, err := c.SearchThreads(ctx, q)
-		if err != nil {
-			return out, fmt.Errorf("sync: search for group %q: %w", g.Name, err)
-		}
-		for _, tid := range tids {
-			if seen[tid] {
-				continue
-			}
-			seen[tid] = true
-			if t, err := s.Store.GetThreadByGmailID(ctx, acct.ID, tid); err == nil {
-				gids, err := s.Store.ThreadGroupIDs(ctx, t.ID)
-				if err != nil {
-					return out, err
-				}
-				if containsID(gids, groupID) {
-					continue
-				}
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return out, err
-			}
-			id, _, err := s.backfillThread(ctx, c, acct, groupID, g, start, tid)
+	for _, tid := range tids {
+		if t, err := s.Store.GetThreadBySourceID(ctx, acct.ID, tid); err == nil {
+			gids, err := s.Store.ThreadGroupIDs(ctx, t.ID)
 			if err != nil {
 				return out, err
 			}
-			if id != 0 {
-				out = append(out, id)
+			if containsID(gids, groupID) {
+				continue
 			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return out, err
+		}
+		id, _, err := s.backfillThread(ctx, c, acct, groupID, g, start, tid)
+		if err != nil {
+			return out, err
+		}
+		if id != 0 {
+			out = append(out, id)
 		}
 	}
 	return out, nil
@@ -333,7 +325,7 @@ func (s *Syncer) backfillMembers(ctx context.Context, acct store.Account, groupI
 // message (not a draft) dated on or after start involves a member of g.
 func storedThreadMatches(msgs []store.Message, g model.Group, start time.Time) bool {
 	for _, m := range msgs {
-		if m.HasLabel(model.LabelDraft) || m.InternalDate.Before(start) {
+		if m.Draft || m.InternalDate.Before(start) {
 			continue
 		}
 		if MessageMatches(g, m.From, m.To, m.Cc) {

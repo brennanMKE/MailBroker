@@ -143,6 +143,10 @@ type migration struct {
 	sql     string
 }
 
+// migrationFilter, when set (by tests only), limits migrate to the versions
+// it accepts, so a test can build a database as an older release left it.
+var migrationFilter func(version int) bool
+
 func loadMigrations() ([]migration, error) {
 	entries, err := fs.ReadDir(migrationFS, "migrations")
 	if err != nil {
@@ -205,7 +209,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	rows.Close()
 	for _, m := range migs {
-		if applied[m.version] {
+		if applied[m.version] || (migrationFilter != nil && !migrationFilter(m.version)) {
 			continue
 		}
 		err := s.inTx(ctx, func(tx *sql.Tx) error {

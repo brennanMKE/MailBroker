@@ -25,6 +25,7 @@ import (
 	"github.com/brennanMKE/mailbroker/internal/admin"
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
 	mbsync "github.com/brennanMKE/mailbroker/internal/sync"
@@ -116,12 +117,22 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	tokens := gmailsrc.SecretsTokenStore{Store: cfg.Secrets}
-	syncer := mbsync.New(st, func(ctx context.Context, acct store.Account) (gmailsrc.Client, error) {
-		oc, err := oauthFor()
-		if err != nil {
-			return nil, err
+	syncer := mbsync.New(st, func(ctx context.Context, acct store.Account) (mailsrc.Source, error) {
+		switch acct.Provider {
+		case mailsrc.ProviderGmailAPI, "":
+			oc, err := oauthFor()
+			if err != nil {
+				return nil, err
+			}
+			c, err := gmailsrc.NewAccountClient(ctx, oc, tokens, acct.Email, cfg.GmailOptions...)
+			if err != nil {
+				return nil, err
+			}
+			return gmailsrc.NewSource(c), nil
+		default:
+			// IMAP sync lands with issue 0033.
+			return nil, fmt.Errorf("mail provider %q is not supported yet", acct.Provider)
 		}
-		return gmailsrc.NewAccountClient(ctx, oc, tokens, acct.Email, cfg.GmailOptions...)
 	})
 	syncer.Logf = cfg.Logf
 	a := &App{
