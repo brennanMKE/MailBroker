@@ -13,7 +13,7 @@ import (
 
 // ErrReauth means the refresh token stopped working. Apps in Google's
 // "Testing" status lose consent after 7 days.
-var ErrReauth = errors.New("Gmail authorization expired or was revoked: run `mailbroker auth` again")
+var ErrReauth = errors.New("Gmail authorization expired or was revoked: reconnect the account on the Accounts page of the web admin")
 
 // retryBaseDelay is the first backoff delay; it doubles on each retry.
 // Tests shorten it.

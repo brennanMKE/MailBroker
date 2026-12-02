@@ -71,6 +71,7 @@ type Admin struct {
 	ceremonies *ceremonyStore
 	pages      *pageSet
 	handler    http.Handler
+	gmail      *gmailAccounts // set by SetGmail (accounts.go)
 }
 
 // New builds the admin handler. When no passkey is registered yet it creates

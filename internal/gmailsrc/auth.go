@@ -6,7 +6,7 @@ package gmailsrc
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,55 +35,21 @@ func OAuthConfig(credentialsFile string) (*oauth2.Config, error) {
 	return google.ConfigFromJSON(b, Scope)
 }
 
-// Authorize runs the browser consent flow on a loopback redirect and saves
-// the resulting token to tokenFile.
-func Authorize(ctx context.Context, cfg *oauth2.Config, tokenFile string) error {
-	tok, err := authorize(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	return saveToken(tokenFile, tok)
-}
-
-// AuthorizeAccount runs the same loopback and PKCE consent flow, asks Gmail
-// which account was authorized, and saves the token in store under that
-// account's email address, which it returns.
+// AuthorizeAccount runs the consent flow on its own loopback listener (for
+// command-line use), asks Gmail which account was authorized, and saves the
+// token in store under that account's email address, which it returns. The
+// web admin uses AuthFlow instead, so the redirect lands on the running
+// server.
 func AuthorizeAccount(ctx context.Context, cfg *oauth2.Config, store TokenStore, opts ...option.ClientOption) (string, error) {
-	tok, err := authorize(ctx, cfg)
-	if err != nil {
-		return "", err
-	}
-	svcOpts := append([]option.ClientOption{option.WithTokenSource(cfg.TokenSource(ctx, tok))}, opts...)
-	svc, err := gmail.NewService(ctx, svcOpts...)
-	if err != nil {
-		return "", err
-	}
-	p, err := NewClient(svc).Profile(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := store.SaveToken(p.EmailAddress, tok); err != nil {
-		return "", err
-	}
-	return p.EmailAddress, nil
-}
-
-func authorize(ctx context.Context, cfg *oauth2.Config) (*oauth2.Token, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	cfg.RedirectURL = fmt.Sprintf("http://%s/callback", ln.Addr())
-
-	stateBytes := make([]byte, 16)
-	rand.Read(stateBytes)
-	state := hex.EncodeToString(stateBytes)
-	verifier := oauth2.GenerateVerifier()
-
-	url := cfg.AuthCodeURL(state,
-		oauth2.AccessTypeOffline,
-		oauth2.S256ChallengeOption(verifier),
-		oauth2.ApprovalForce) // always issue a refresh token
+	flow, err := NewAuthFlow(fmt.Sprintf("http://%s/callback", ln.Addr()))
+	if err != nil {
+		ln.Close()
+		return "", err
+	}
 
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
@@ -93,7 +59,7 @@ func authorize(ctx context.Context, cfg *oauth2.Config) (*oauth2.Token, error) {
 			return
 		}
 		switch {
-		case r.FormValue("state") != state:
+		case r.FormValue("state") != flow.State:
 			http.Error(w, "state mismatch", http.StatusBadRequest)
 			errCh <- errors.New("OAuth state mismatch")
 		case r.FormValue("error") != "":
@@ -107,28 +73,100 @@ func authorize(ctx context.Context, cfg *oauth2.Config) (*oauth2.Token, error) {
 	go srv.Serve(ln)
 	defer srv.Shutdown(context.Background())
 
-	fmt.Printf("Open this URL in your browser and approve access:\n\n%s\n\nWaiting...\n", url)
+	fmt.Printf("Open this URL in your browser and approve access:\n\n%s\n\nWaiting...\n", flow.AuthCodeURL(cfg, ""))
 
 	var code string
 	select {
 	case code = <-codeCh:
 	case err := <-errCh:
-		return nil, err
+		return "", err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", ctx.Err()
 	}
-	tok, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	return flow.Finish(ctx, cfg, code, store, opts...)
+}
+
+// AuthFlow is one browser consent in progress: the OAuth state, the PKCE
+// verifier and the loopback redirect URL Google sends the browser back to.
+// Keep it server-side between AuthCodeURL and Finish; only State travels
+// through the browser.
+type AuthFlow struct {
+	State       string
+	Verifier    string
+	RedirectURL string
+}
+
+// NewAuthFlow starts a consent flow whose redirect goes to redirectURL, a
+// loopback URL on the server that will receive the callback.
+func NewAuthFlow(redirectURL string) (*AuthFlow, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return &AuthFlow{
+		State:       base64.RawURLEncoding.EncodeToString(b),
+		Verifier:    oauth2.GenerateVerifier(),
+		RedirectURL: redirectURL,
+	}, nil
+}
+
+func (f *AuthFlow) config(cfg *oauth2.Config) *oauth2.Config {
+	c := *cfg
+	c.RedirectURL = f.RedirectURL
+	return &c
+}
+
+// AuthCodeURL is Google's consent page for this flow: offline access, the
+// PKCE S256 challenge, and ApprovalForce so a refresh token is always
+// issued. loginHint, if set, preselects the account (for reconnecting).
+func (f *AuthFlow) AuthCodeURL(cfg *oauth2.Config, loginHint string) string {
+	opts := []oauth2.AuthCodeOption{
+		oauth2.AccessTypeOffline,
+		oauth2.S256ChallengeOption(f.Verifier),
+		oauth2.ApprovalForce,
+	}
+	if loginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+	}
+	return f.config(cfg).AuthCodeURL(f.State, opts...)
+}
+
+// Finish exchanges the authorization code (with the PKCE verifier), asks
+// Gmail which account was authorized (users.getProfile), and saves the
+// token in store under that email address, which it returns. opts are
+// appended to the Gmail service options (tests point them at a fake).
+func (f *AuthFlow) Finish(ctx context.Context, cfg *oauth2.Config, code string, store TokenStore, opts ...option.ClientOption) (string, error) {
+	if code == "" {
+		return "", errors.New("no authorization code")
+	}
+	c := f.config(cfg)
+	tok, err := c.Exchange(ctx, code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
-		return nil, fmt.Errorf("exchange code: %w", err)
+		return "", fmt.Errorf("exchange code: %w", err)
 	}
-	return tok, nil
+	svcOpts := append([]option.ClientOption{option.WithTokenSource(c.TokenSource(ctx, tok))}, opts...)
+	svc, err := gmail.NewService(ctx, svcOpts...)
+	if err != nil {
+		return "", err
+	}
+	p, err := NewClient(svc).Profile(ctx)
+	if err != nil {
+		return "", err
+	}
+	if p.EmailAddress == "" {
+		return "", errors.New("Gmail returned no email address for the account")
+	}
+	if err := store.SaveToken(p.EmailAddress, tok); err != nil {
+		return "", err
+	}
+	return p.EmailAddress, nil
 }
 
 // NewService builds a Gmail client from the saved token, persisting refreshes.
 func NewService(ctx context.Context, cfg *oauth2.Config, tokenFile string) (*gmail.Service, error) {
 	b, err := os.ReadFile(tokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("no token at %s: run `mailbroker auth` first", tokenFile)
+		return nil, fmt.Errorf("no token at %s: connect Gmail on the Accounts page of the web admin", tokenFile)
 	}
 	tok := &oauth2.Token{}
 	if err := json.Unmarshal(b, tok); err != nil {

@@ -92,9 +92,28 @@ const MB = (() => {
     }
   }
 
+  // A form with data-json-redirect POSTs its fields as JSON to its action
+  // and follows the returned redirect, which may be off-site (e.g. Google's
+  // consent page); the CSP's form-action 'self' blocks that for plain forms.
+  async function jsonRedirect(form) {
+    const status = form.querySelector("[data-status]");
+    const button = form.querySelector("button");
+    button && (button.disabled = true);
+    try {
+      const done = await postJSON(form.action, Object.fromEntries(new FormData(form)));
+      window.location.assign(done.redirect);
+    } catch (e) {
+      if (status) { status.textContent = e.message; status.classList.add("err"); }
+      button && (button.disabled = false);
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     for (const form of document.querySelectorAll("form[data-passkey]")) {
       form.addEventListener("submit", e => { e.preventDefault(); ceremony(form); });
+    }
+    for (const form of document.querySelectorAll("form[data-json-redirect]")) {
+      form.addEventListener("submit", e => { e.preventDefault(); jsonRedirect(form); });
     }
   });
 
