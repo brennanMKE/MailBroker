@@ -304,6 +304,7 @@ Module names match the target package layout in `docs/design.md`:
 - `Store` (`internal/store`), `Secrets` (`internal/secrets`), `Gmail` (`internal/gmailsrc`), `MIMEText` (`internal/mimetext`)
 - `Model` (`internal/model`), `BizDays` (`internal/bizdays`), `Sync` (`internal/sync`)
 - `Admin` (`internal/admin`, web UI), `AgentAPI` (`internal/agentapi`, MCP + REST)
+- `IMAP` (the IMAP mail source), `SMTP` (sending approved drafts)
 - `CLI` (`cmd/mailbroker`), `Packaging`, `Docs`
 
 ## Milestones
@@ -312,6 +313,8 @@ Each milestone groups related work that can be done **in parallel** by separate 
 
 M2, M3 and M4 depend only on M1, so they can run in parallel with each other once M1 is done.
 
+In M6, 0030 (source interface), 0031 (IMAP client) and 0032 (header threading) have no dependencies on each other and can run in parallel. 0038 removes the Gmail API source and needs Brennan's go-ahead.
+
 | Milestone | Goal | Issues |
 |---|---|---|
 | **M1: Foundations** | Self-contained building blocks with no dependencies on each other | 0001–0006 |
@@ -319,5 +322,7 @@ M2, M3 and M4 depend only on M1, so they can run in parallel with each other onc
 | **M3: Sync engine** | Keep the encrypted store current with group mail and thread status | 0013–0016, 0025 |
 | **M4: Agent API** | Group-scoped, read-mostly MCP and REST tools for agents | 0017–0020 |
 | **M5: Ship** | Remove the prototype, package as a service, end-to-end test, docs | 0021–0024, 0026–0029 |
+| **M6: Standard mail (IMAP)** | Read mail over IMAP from most providers, with read-only enforced by MailBroker, then retire the Gmail API source | 0030–0038 |
+| **M7: Drafts and approved sending** | Agents draft replies; you approve the exact text before MailBroker sends it | 0039–0040 |
 
 Coordinate on shared contracts. 0001 owns the database schema. If another issue needs a table or column, add a migration in `internal/store` rather than creating tables elsewhere.
