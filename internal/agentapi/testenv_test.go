@@ -158,9 +158,9 @@ func testOptions(extra ...Option) []Option {
 func (e *testEnv) session(t *testing.T, token string, opts ...Option) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	srv, err := NewKeyServer(ctx, e.St, token, testOptions(opts...)...)
+	srv, err := newKeyServer(ctx, e.St, token, testOptions(opts...)...)
 	if err != nil {
-		t.Fatalf("NewKeyServer: %v", err)
+		t.Fatalf("newKeyServer: %v", err)
 	}
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, st, nil)

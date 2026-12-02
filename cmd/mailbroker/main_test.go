@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
+	"github.com/brennanMKE/mailbroker/internal/store"
 	mbsync "github.com/brennanMKE/mailbroker/internal/sync"
 )
 
@@ -107,7 +112,7 @@ func TestRunCommands(t *testing.T) {
 	}
 	t.Setenv(envConfig, filepath.Join(t.TempDir(), "none.json"))
 	for _, args := range [][]string{nil, {"keygen"}, {"auth"}, {"serve", "extra"}, {"-nope", "serve"},
-		{"serve", "-port", "9000", "-admin-port", "9000"}, {"serve", "-admin-port", "8025"}, {"-port", "70000", "serve"}} {
+		{"serve", "-port", "9000", "-admin-port", "9000"}, {"serve", "-admin-port", "8025"}, {"-port", "70000", "serve"}, {"mcp", "-admin-port", "9000"}} {
 		var ue usageError
 		if err := run(context.Background(), args, io.Discard, io.Discard); !errors.As(err, &ue) {
 			t.Errorf("run(%q) = %v, want a usage error", args, err)
@@ -115,29 +120,140 @@ func TestRunCommands(t *testing.T) {
 	}
 }
 
-func TestMCPNeedsKeyAndDatabase(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	writeFile(t, path, `{"database": "mb.db"}`)
+func TestMCPNeedsKey(t *testing.T) {
 	t.Setenv("MAILBROKER_KEY", "")
-	err := run(context.Background(), []string{"mcp", "-config", path}, io.Discard, io.Discard)
+	err := run(context.Background(), []string{"mcp", "-port", "9"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "MAILBROKER_KEY") {
 		t.Fatalf("mcp without key: %v", err)
 	}
-	// With a key but no database, mcp refuses before touching the Keychain.
-	err = runMCP(context.Background(), &Config{Database: filepath.Join(dir, "mb.db")}, secrets.NewMemory(), "mb_x")
-	if err == nil || !strings.Contains(err.Error(), "run `mailbroker serve` first") {
-		t.Fatalf("mcp without database: %v", err)
+}
+
+func TestAgentPort(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	// Only "port" is read: unknown and invalid serve settings don't matter.
+	writeFile(t, cfg, `{"port": 18111, "admin_port": 18111, "sync_interval": "1s", "listen": "x"}`)
+	for _, tc := range []struct {
+		name, cfg, env string
+		flag, want     int
+	}{
+		{"config", cfg, "", 0, 18111},
+		{"env beats config", cfg, "18222", 0, 18222},
+		{"flag beats env", cfg, "18222", 18333, 18333},
+		{"no config file", filepath.Join(dir, "none.json"), "", 0, defaultPort},
+	} {
+		t.Setenv(envPort, tc.env)
+		got, err := agentPort(tc.cfg, tc.flag)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: agentPort = %d, %v, want %d", tc.name, got, err, tc.want)
+		}
 	}
-	// A database file but no key: refuses too, and creates no key.
-	writeFile(t, filepath.Join(dir, "mb.db"), "")
-	sec := secrets.NewMemory()
-	err = runMCP(context.Background(), &Config{Database: filepath.Join(dir, "mb.db")}, sec, "mb_x")
-	if err == nil || !strings.Contains(err.Error(), "no database key") {
-		t.Fatalf("mcp without database key: %v", err)
+	t.Setenv(envPort, "eighty")
+	if _, err := agentPort(cfg, 0); err == nil || !strings.Contains(err.Error(), envPort) {
+		t.Errorf("bad %s: %v", envPort, err)
 	}
-	if _, err := sec.Get(secrets.DatabaseKeyName); !errors.Is(err, secrets.ErrNotFound) {
-		t.Fatal("mcp created a database key")
+	t.Setenv(envPort, "70000")
+	if _, err := agentPort(cfg, 0); err == nil {
+		t.Error("out-of-range port accepted")
+	}
+	t.Setenv(envPort, "")
+	writeFile(t, cfg, `{"port": "8025"`)
+	if _, err := agentPort(cfg, 0); err == nil {
+		t.Error("malformed config accepted")
+	}
+	// A config the sandbox can't read: the error says how to avoid it, and
+	// the flag or the environment skips the file entirely.
+	if os.Getuid() != 0 {
+		writeFile(t, cfg, `{"port": 18111}`)
+		if err := os.Chmod(cfg, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agentPort(cfg, 0); err == nil || !strings.Contains(err.Error(), "-port") {
+			t.Errorf("unreadable config: %v", err)
+		}
+		t.Setenv(envPort, "18444")
+		if got, err := agentPort(cfg, 0); err != nil || got != 18444 {
+			t.Errorf("env with an unreadable config = %d, %v", got, err)
+		}
+		t.Setenv(envPort, "")
+		if got, err := agentPort(cfg, 18555); err != nil || got != 18555 {
+			t.Errorf("flag with an unreadable config = %d, %v", got, err)
+		}
+	}
+}
+
+// TestMCPServerDown: with nothing on the agent port, mcp fails at once with
+// a message that names the URL and says to run serve.
+func TestMCPServerDown(t *testing.T) {
+	ls, port := freeListeners(t)
+	ls.Close()
+	t.Setenv("MAILBROKER_KEY", "mb_x")
+	start := time.Now()
+	err := run(context.Background(), []string{"mcp", "-port", strconv.Itoa(port)}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "mailbroker serve") ||
+		!strings.Contains(err.Error(), "http://localhost:"+strconv.Itoa(port)+"/mcp") {
+		t.Fatalf("mcp with the server down = %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("mcp took %s to fail", d)
+	}
+}
+
+// TestMCPTouchesNoData runs the mcp command end to end against a real agent
+// API, with an empty HOME and a Keychain service that has no items: it
+// proxies the tools, and creates or opens nothing on disk.
+func TestMCPTouchesNoData(t *testing.T) {
+	// The agent API, on its own store.
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "server.db"), make([]byte, store.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const tok = "mb_cmd_test_key_000000000000000000000000000000000000"
+	if _, err := st.CreateAgentKey(ctx, "cmd", store.HashToken(tok), nil); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(agentapi.Handler(st))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(envKeychainService, "com.mailbroker.test0027-unused")
+	t.Setenv(envPort, "")
+	t.Setenv("MAILBROKER_KEY", tok)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	writeFile(t, cfg, `{"port": `+strconv.Itoa(port)+`, "database": "mb.db", "credentials_file": "creds.json"}`)
+
+	toProxyR, toProxyW := io.Pipe()
+	toClientR, toClientW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- runMCP(ctx, cfg, 0, &mcp.IOTransport{Reader: toProxyR, Writer: toClientW})
+	}()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx,
+		&mcp.IOTransport{Reader: toClientR, Writer: toProxyW}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	res, err := cs.ListTools(ctx, nil)
+	if err != nil || len(res.Tools) != 6 {
+		t.Fatalf("tools through mcp = %v, %v", res, err)
+	}
+	cs.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("mcp exit: %v", err)
+	}
+	for d, allowed := range map[string]int{home: 0, dir: 1} {
+		if entries, _ := os.ReadDir(d); len(entries) != allowed {
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Errorf("%s holds %v after mcp, want only the config", d, names)
+		}
 	}
 }
 

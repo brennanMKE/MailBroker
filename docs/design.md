@@ -111,6 +111,7 @@ internal/bizdays/        business-day math
 internal/sync/           backfill, incremental sync, re-match
 internal/admin/          admin handlers, web UI (admin port)
 internal/agentapi/       key auth, MCP tools, REST
+internal/mcpproxy/       stdio client for `mailbroker mcp`: forwards to the agent port, holds no data
 internal/app/            assembles store, sync, admin and agent API on two loopback ports
 ```
 
