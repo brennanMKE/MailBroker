@@ -1,28 +1,36 @@
 {{define "content"}}
 <h1>Agent keys</h1>
-<p class="sub">Each agent gets its own key. A key sees only the groups you choose; other groups look as if they don't exist. Agents connect to <code>{{.Data.MCPURL}}</code> with the key as a bearer token.</p>
+<p class="sub">An agent key lets an AI agent (Claude Code, Codex, OpenCode) read your group mail. Give each agent its own key. A key sees only the groups you pick for it.</p>
 
 {{with .Data.New}}
 <section class="card" id="new-key">
   <h2>Key “{{.Name}}” created</h2>
-  <p class="flash">Copy this key now. MailBroker stores only a hash of it, so it can't show it again.</p>
+  <p class="flash">Copy this key now. MailBroker keeps only a hash of it, so it can't show it again. If you reload this page, the key is gone from it.</p>
   <p><label>Key <input readonly size="60" value="{{.Token}}" data-new-token spellcheck="false" autocomplete="off"></label></p>
-  <p class="sub">Groups: {{if .Groups}}{{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{end}}{{else}}none yet. Add some below so the agent can see mail.{{end}}</p>
-  {{range .Snippets}}
-  <h3>{{.Client}}</h3>
-  <p class="sub">{{.Where}}</p>
-  <textarea readonly rows="{{.Rows}}" cols="90" wrap="off" spellcheck="false" data-snippet="{{.Client}}">{{.Text}}</textarea>
+  <p class="sub">Groups: {{if .Groups}}{{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{end}}{{else}}none yet. Pick some under Keys below, or the agent sees no mail.{{end}}</p>
+  <h3>Connect your agent</h3>
+  <p class="sub">Pick your tool and one way to connect. <b>HTTP</b> talks to MailBroker's agent port directly. <b>stdio</b> runs the <code>mailbroker mcp</code> command, which forwards to the same port. Both need MailBroker running.</p>
+  {{range .Clients}}
+  <details class="setup" data-client="{{.Client}}">
+    <summary>{{.Client}}</summary>
+    {{range .Snippets}}
+    <h4>{{.Transport}}</h4>
+    <p class="sub">{{.Where}}</p>
+    <textarea readonly rows="{{.Rows}}" cols="90" wrap="off" spellcheck="false" data-snippet="{{.Transport}}">{{.Text}}</textarea>
+    {{end}}
+  </details>
   {{end}}
 </section>
 {{end}}
+{{if .Data.Gone}}<p class="flash err" data-key-gone>That key was already shown once, so it can't be shown again. If you didn't copy it, revoke it below and create a new one.</p>{{end}}
 
 <h2>Create a key</h2>
 <form method="post" action="/admin/keys" class="stack">
   {{template "csrf" .}}
-  <label>Name <input name="name" required maxlength="80" placeholder="e.g. Claude Code on laptop" value="{{.Data.FormName}}"></label>
+  <label>Name: who will use it <input name="name" required maxlength="80" placeholder="e.g. Claude Code on laptop" value="{{.Data.FormName}}"></label>
   <fieldset>
     <legend>Groups this key may see</legend>
-    {{range .Data.Groups}}<label><input type="checkbox" name="group" value="{{.ID}}"> {{.Name}}</label>{{else}}<p class="sub">No groups yet. You can create the key now and add groups to it later.</p>{{end}}
+    {{range .Data.Groups}}<label><input type="checkbox" name="group" value="{{.ID}}"> {{.Name}}</label>{{else}}<p class="sub" data-empty>No groups yet. <a href="/admin/groups/new">Create a group</a> first. Or create the key now and add groups to it later.</p>{{end}}
   </fieldset>
   <button>Create key</button>
 </form>
@@ -61,6 +69,21 @@
   </tbody>
 </table>
 {{else}}
-<p class="sub">No keys yet.</p>
+<p class="sub" data-empty>No keys yet. Create one above. You'll then see how to connect your agent.</p>
 {{end}}
+
+<h2>Keep agents in a sandbox</h2>
+<p class="sub">This admin has no password. Your agents' sandbox is what keeps them out of it. Set up each agent's sandbox to:</p>
+<ul class="steps" data-sandbox>
+  <li><b>Allow</b> the agent port only: <code>localhost:{{.Data.AgentPort}}</code>.</li>
+  <li><b>Deny</b> the admin port: <code>localhost:{{.Data.AdminPort}}</code>. Anything that reaches it can make keys and read all synced mail.</li>
+  <li><b>Deny reads</b> of MailBroker's data folder, <code>~/Library/Application Support/MailBroker/</code>, and its logs, <code>~/Library/Logs/MailBroker/</code>.</li>
+  <li>Don't let an agent drive your real browser while MailBroker runs.</li>
+</ul>
+<p class="sub">The exact settings for Claude Code, Codex and OpenCode are in <code>docs/agents.md</code> in MailBroker's source.</p>
+
+<h2>Check in on a schedule</h2>
+<p class="sub">MailBroker sends no alerts. To hear what's late, run an agent on a schedule (cron, launchd, or your tool's scheduler) with a prompt like this one. It calls the <code>overdue</code> tool.</p>
+<textarea readonly rows="6" cols="90" spellcheck="false" data-prompt>{{.Data.Prompt}}</textarea>
+<p class="sub">For example: <code>claude -p "&lt;prompt&gt;"</code>, <code>codex exec "&lt;prompt&gt;"</code> or <code>opencode run "&lt;prompt&gt;"</code>. Use the same sandbox settings.</p>
 {{end}}

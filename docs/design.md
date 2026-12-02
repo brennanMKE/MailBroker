@@ -86,6 +86,7 @@ There are no server-side alerts. An agent run by your own scheduler calls `overd
 ### Web UI
 - Served only on the admin port, with no login (see Trust boundary). Writes require a same-origin `Origin`.
 - Pages:
+  - Home: a getting-started checklist computed from the store until setup is done, then a status summary.
   - Accounts: connect or reconnect Gmail.
   - Groups: members, start date, deadline.
   - Agent keys: create, scope to groups, revoke. A key is shown once.

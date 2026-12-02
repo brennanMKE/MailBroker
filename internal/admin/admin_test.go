@@ -88,6 +88,8 @@ type browser struct {
 	e    *testEnv
 	c    *http.Client
 	csrf string
+	// createdURL is where the last createKey was redirected to.
+	createdURL string
 }
 
 func (e *testEnv) browser() *browser {

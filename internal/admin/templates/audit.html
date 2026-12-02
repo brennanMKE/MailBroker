@@ -1,7 +1,7 @@
 {{define "content"}}
 <link rel="stylesheet" href="/admin/static/threads.css">
 <h1>Audit log</h1>
-<p class="sub">Every agent call and every admin action, newest first.</p>
+<p class="sub">A record of every call an agent makes and every change made on these pages, newest first. Use it to see what your agents asked for.</p>
 {{if .Data.Rows}}
 <table class="audit">
   <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Arguments</th><th>Outcome</th></tr></thead>
@@ -18,7 +18,7 @@
   </tbody>
 </table>
 {{else}}
-<p class="sub">Nothing logged yet.</p>
+<p class="sub" data-empty>Nothing logged yet. Once an agent uses its key, each call shows up here. To connect one, create a key on <a href="/admin/keys">Agent keys</a>.</p>
 {{end}}
 {{if or .Data.Newer .Data.Older}}
 <nav class="pager">

@@ -69,7 +69,7 @@
   </tbody>
 </table>
 {{else}}
-<p>No accounts are connected yet.</p>
+<p data-empty>No accounts are connected yet. {{if .Configured}}Click <b>Connect Gmail</b> below.{{else}}Do the setup steps above first, then connect your Gmail here.{{end}}</p>
 {{end}}
 {{if .Configured}}
 <h2>Connect an account</h2>

@@ -109,7 +109,7 @@ func TestSettingsPageShowsSystemZoneByDefault(t *testing.T) {
 		t.Fatalf("systemZone() = %q, not an IANA name", sys)
 	}
 	body := string(r.body)
-	for _, want := range []string{`name="timezone" value="` + sys + `"`, "server's own zone (" + sys + ")",
+	for _, want := range []string{`name="timezone" value="` + sys + `"`, "this Mac's own zone (" + sys + ")",
 		`action="/admin/settings/holidays"`, `name="csrf"`, `href="/admin/settings" class="active"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("settings page lacks %q", want)
@@ -148,12 +148,41 @@ func TestSettingsTimeZone(t *testing.T) {
 	}
 	page := string(b.get("/admin/settings?done=timezone").body)
 	if !strings.Contains(page, `value="Asia/Tokyo"`) || !strings.Contains(page, "Time zone saved") ||
-		strings.Contains(page, "Not set yet") {
+		strings.Contains(page, "data-tz-default") || !strings.Contains(page, `action="/admin/settings/timezone/reset"`) {
 		t.Fatalf("settings page after save: %s", page)
 	}
 	if entries, _ := e.store.ListAudit(ctx, 0, 10); len(entries) == 0 || entries[0].Action != "settings.timezone" ||
 		!strings.Contains(entries[0].Args, "Asia/Tokyo") {
 		t.Fatalf("audit = %+v, want settings.timezone first", entries)
+	}
+}
+
+func TestSettingsTimeZoneReset(t *testing.T) {
+	e := newEnv(t)
+	b := e.open()
+	ctx := context.Background()
+	if err := e.store.SetTimeZone(ctx, "Asia/Tokyo"); err != nil {
+		t.Fatal(err)
+	}
+	b.get("/admin/settings")
+	wantStatus(t, "reset without CSRF",
+		b.postForm("/admin/settings/timezone/reset", url.Values{"csrf": {"wrong"}}), http.StatusForbidden)
+	wantRedirect(t, "reset zone", b.postForm("/admin/settings/timezone/reset", url.Values{}),
+		"/admin/settings?done=tzreset")
+	if tz, _ := e.store.TimeZone(ctx); tz != "" {
+		t.Fatalf("stored zone after reset = %q, want none", tz)
+	}
+	page := string(b.get("/admin/settings?done=tzreset").body)
+	for _, want := range []string{"data-tz-default", "Time zone reset", `value="` + systemZone() + `"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("settings page after reset lacks %q", want)
+		}
+	}
+	if strings.Contains(page, `action="/admin/settings/timezone/reset"`) {
+		t.Error("reset button shown while no zone is saved")
+	}
+	if entries, _ := e.store.ListAudit(ctx, 0, 1); len(entries) == 0 || entries[0].Action != "settings.timezone.reset" {
+		t.Fatalf("audit = %+v, want settings.timezone.reset first", entries)
 	}
 }
 
