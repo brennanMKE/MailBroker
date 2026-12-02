@@ -182,7 +182,7 @@ func mcpSnippets(url string, port int, token, home string) []clientSetup {
 // docs/agents.md, pointing at this admin's Accounts page.
 func scheduledPrompt(adminOrigin string) string {
 	return "Use the mailbroker tools. Call `overdue` with `include_due_soon` set to true. " +
-		"If `accounts_needing_reconnect` isn't empty, start by telling me which Gmail accounts need reconnecting at " +
+		"If `accounts_needing_reconnect` isn't empty, start by telling me which mail accounts need reconnecting at " +
 		adminOrigin + Prefix + "/accounts, and that results may be incomplete. " +
 		"Then list the overdue threads, most overdue first: the group, the subject, who is waiting, " +
 		"how many business days overdue, and a one-line summary from the excerpt " +

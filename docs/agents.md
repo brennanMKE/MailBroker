@@ -251,7 +251,7 @@ OpenCode's permission rules help as a second line, but they're prompts and patte
 
 MailBroker sends no alerts. Run an agent on your own schedule (cron, launchd, or your tool's scheduler) with a prompt like this:
 
-> Use the mailbroker tools. Call `overdue` with `include_due_soon` set to true. If `accounts_needing_reconnect` isn't empty, start by telling me which Gmail accounts need reconnecting at http://localhost:8026/admin/accounts, and that results may be incomplete. Then list the overdue threads, most overdue first: the group, the subject, who is waiting, how many business days overdue, and a one-line summary from the excerpt (call `get_thread` if the excerpt isn't enough). Then list the threads due within a business day. End with the `waiting_on_them` count per group. If nothing is overdue or due soon, say so in one line. Don't call `mark_no_reply_needed`.
+> Use the mailbroker tools. Call `overdue` with `include_due_soon` set to true. If `accounts_needing_reconnect` isn't empty, start by telling me which mail accounts need reconnecting at http://localhost:8026/admin/accounts, and that results may be incomplete. Then list the overdue threads, most overdue first: the group, the subject, who is waiting, how many business days overdue, and a one-line summary from the excerpt (call `get_thread` if the excerpt isn't enough). Then list the threads due within a business day. End with the `waiting_on_them` count per group. If nothing is overdue or due soon, say so in one line. Don't call `mark_no_reply_needed`.
 
 For example, non-interactively: `claude -p "<prompt>"`, or `codex exec "<prompt>"`, or `opencode run "<prompt>"`. Run it with the same sandbox settings as above.
 
