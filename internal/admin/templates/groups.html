@@ -73,7 +73,7 @@
 </section>
 {{end}}
 
-{{/* no-account: a pointer to Accounts while no Gmail account is connected. */}}
+{{/* no-account: a pointer to Accounts while no mail account is connected. */}}
 {{define "no-account"}}
-{{- if .Data.NoAccount}}<p class="flash" data-no-account>Connect Gmail first, on the <a href="/admin/accounts">Accounts</a> page. You can create groups now, but they find no mail until an account is connected.</p>{{end}}
+{{- if .Data.NoAccount}}<p class="flash" data-no-account>Connect a mail account first, on the <a href="/admin/accounts">Accounts</a> page. You can create groups now, but they find no mail until an account is connected.</p>{{end}}
 {{- end}}

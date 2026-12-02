@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/brennanMKE/mailbroker/internal/bizdays"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 	mbsync "github.com/brennanMKE/mailbroker/internal/sync"
 )
@@ -94,7 +95,7 @@ type threadsData struct {
 	Status    string
 	Rows      []threadRow
 	Truncated bool
-	NoAccount bool // no Gmail account is connected
+	NoAccount bool // no mail account is connected
 }
 
 type messageView struct {
@@ -134,6 +135,16 @@ func gmailThreadURL(account, gmailThreadID string) string {
 		return ""
 	}
 	return "https://mail.google.com/mail/u/" + url.PathEscape(account) + "/#all/" + url.PathEscape(gmailThreadID)
+}
+
+// threadLink is the "Open in Gmail" link for a thread of acct, or "" when
+// the account doesn't read through the Gmail API: an IMAP account's source
+// IDs aren't Gmail thread IDs, and it may not be a Gmail account at all.
+func threadLink(acct store.Account, sourceID string) string {
+	if acct.Provider != mailsrc.ProviderGmailAPI && acct.Provider != "" {
+		return ""
+	}
+	return gmailThreadURL(acct.Email, sourceID)
 }
 
 func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +265,7 @@ func (a *Admin) threadPage(w http.ResponseWriter, r *http.Request) {
 		a.pageError(w, "get account", err)
 		return
 	}
-	d := threadData{Thread: t, Account: acct, GmailURL: gmailThreadURL(acct, t.SourceID)}
+	d := threadData{Thread: t, Account: acct.Email, GmailURL: threadLink(acct, t.SourceID)}
 	groupIDs, err := a.store.ThreadGroupIDs(ctx, id)
 	if err != nil {
 		a.pageError(w, "thread groups", err)
@@ -403,26 +414,26 @@ type rowBuilder struct {
 	now      time.Time
 	err      error
 	groups   map[int64]string
-	accounts map[int64]string
+	accounts map[int64]store.Account
 	keys     map[string]string
 }
 
 func (a *Admin) newRowBuilder(ctx context.Context) *rowBuilder {
-	rb := &rowBuilder{a: a, now: a.now(), groups: map[int64]string{}, accounts: map[int64]string{}, keys: map[string]string{}}
+	rb := &rowBuilder{a: a, now: a.now(), groups: map[int64]string{}, accounts: map[int64]store.Account{}, keys: map[string]string{}}
 	rb.cal, rb.err = mbsync.StatusCalendar(ctx, a.store)
 	return rb
 }
 
-func (rb *rowBuilder) account(ctx context.Context, id int64) (string, error) {
-	if e, ok := rb.accounts[id]; ok {
-		return e, nil
+func (rb *rowBuilder) account(ctx context.Context, id int64) (store.Account, error) {
+	if acct, ok := rb.accounts[id]; ok {
+		return acct, nil
 	}
 	acct, err := rb.a.store.GetAccount(ctx, id)
 	if err != nil {
-		return "", err
+		return store.Account{}, err
 	}
-	rb.accounts[id] = acct.Email
-	return acct.Email, nil
+	rb.accounts[id] = acct
+	return acct, nil
 }
 
 func (rb *rowBuilder) group(ctx context.Context, id int64) (string, error) {
@@ -479,8 +490,8 @@ func (rb *rowBuilder) row(ctx context.Context, ts store.ThreadStatus) (threadRow
 	}
 	row := threadRow{
 		ThreadID: ts.ThreadID, GroupID: ts.GroupID, GroupName: gname,
-		Subject: t.Subject, Participants: participants(msgs, acct), LastMessage: t.LastMessageAt,
-		Status: ts.Status, StatusLabel: statusLabels[ts.Status], GmailURL: gmailThreadURL(acct, t.SourceID),
+		Subject: t.Subject, Participants: participants(msgs, acct.Email), LastMessage: t.LastMessageAt,
+		Status: ts.Status, StatusLabel: statusLabels[ts.Status], GmailURL: threadLink(acct, t.SourceID),
 	}
 	if row.StatusLabel == "" {
 		row.StatusLabel = string(ts.Status)

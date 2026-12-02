@@ -182,7 +182,7 @@ func (ls listeners) Close() {
 // file is not fatal: the Accounts page shows how to create one.
 func oauthLoader(path string) func() (*oauth2.Config, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		log.Printf("no Google OAuth client at %s yet: the admin's Accounts page shows how to create one", path)
+		log.Printf("no Google OAuth client at %s: only the older Gmail API connection needs one (IMAP accounts don't)", path)
 	}
 	return func() (*oauth2.Config, error) { return gmailsrc.OAuthConfig(path) }
 }

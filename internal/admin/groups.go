@@ -117,12 +117,12 @@ type groupsData struct {
 	Group  store.Group
 	Purge  int // threads only in this group
 	Shared int // threads also in other groups
-	// NoAccount is set while no Gmail account is connected, so there is no
+	// NoAccount is set while no mail account is connected, so there is no
 	// mail for a group to find yet.
 	NoAccount bool
 }
 
-// liveAccounts counts the Gmail accounts that aren't disconnected.
+// liveAccounts counts the mail accounts that aren't disconnected.
 func (a *Admin) liveAccounts(ctx context.Context) (int, error) {
 	accts, err := a.store.ListAccounts(ctx)
 	if err != nil {
