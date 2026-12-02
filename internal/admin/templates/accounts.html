@@ -1,0 +1,60 @@
+{{define "content"}}
+{{with .Data}}
+{{if .Continue}}
+<h1>Connecting Gmail</h1>
+<p class="sub">Returning to MailBroker to finish. <a href="{{.Continue}}">Continue</a> if nothing happens.</p>
+{{else}}
+<h1>Accounts</h1>
+<p class="sub">The Gmail accounts MailBroker reads, with read-only access. Tokens are kept in the macOS Keychain.</p>
+{{if not .Configured}}<p class="flash err">No Google OAuth client is configured on this server, so accounts can't be connected.</p>{{end}}
+{{if .Accounts}}
+<table>
+  <thead><tr><th>Account</th><th>State</th><th>Added</th><th></th></tr></thead>
+  <tbody>
+  {{range .Accounts}}
+    <tr>
+      <td>{{.Email}}</td>
+      <td>
+        <span{{if .Problem}} class="err"{{end}}>{{.StateLabel}}</span>
+        {{with .LastError}}<br><small class="err">{{.}}</small>{{end}}
+      </td>
+      <td class="when">{{fmtTime .CreatedAt}}</td>
+      <td>
+        {{if $.Data.Configured}}
+        {{if ne .State "connected"}}
+        <form action="/admin/accounts/connect" data-json-redirect>
+          <input type="hidden" name="email" value="{{.Email}}">
+          <button>Reconnect</button>
+          <span class="status" data-status role="status"></span>
+        </form>
+        {{end}}
+        {{if ne .State "disconnected"}}
+        <form method="post" action="/admin/accounts/{{.ID}}/check">
+          {{template "csrf" $}}
+          <button class="secondary">Check</button>
+        </form>
+        <form method="post" action="/admin/accounts/{{.ID}}/disconnect">
+          {{template "csrf" $}}
+          <button class="secondary">Disconnect</button>
+        </form>
+        {{end}}
+        {{end}}
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No accounts are connected yet.</p>
+{{end}}
+{{if .Configured}}
+<h2>Connect an account</h2>
+<p class="sub">Google asks you to choose an account and approve read-only access, then sends you back here.</p>
+<form action="/admin/accounts/connect" data-json-redirect>
+  <button>Connect Gmail</button>
+  <span class="status" data-status role="status"></span>
+</form>
+{{end}}
+{{end}}
+{{end}}
+{{end}}

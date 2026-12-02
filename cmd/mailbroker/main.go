@@ -2,7 +2,6 @@
 // mail from X?" without giving them access to the rest of a Gmail account.
 //
 //	mailbroker keygen   print a new API key for config.json
-//	mailbroker auth     authorize Gmail (metadata scope) in the browser
 //	mailbroker serve    run REST API, MCP (/mcp) and web UI on localhost
 //	mailbroker mcp      run the MCP server over stdio (for agents that spawn it)
 package main
@@ -32,7 +31,7 @@ const version = "0.1.0"
 func main() {
 	cfgPath := flag.String("config", config.DefaultPath(), "path to config.json")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: mailbroker [-config path] keygen|auth|serve|mcp")
+		fmt.Fprintln(os.Stderr, "usage: mailbroker [-config path] keygen|serve|mcp")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -46,8 +45,6 @@ func main() {
 		b := make([]byte, 32)
 		rand.Read(b)
 		fmt.Println(hex.EncodeToString(b))
-	case "auth":
-		err = runAuth(ctx, *cfgPath)
 	case "serve":
 		err = runServe(ctx, *cfgPath)
 	case "mcp":
@@ -59,22 +56,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-}
-
-func runAuth(ctx context.Context, path string) error {
-	cfg, err := config.Load(path)
-	if err != nil {
-		return err
-	}
-	oc, err := gmailsrc.OAuthConfig(cfg.CredentialsFile)
-	if err != nil {
-		return err
-	}
-	if err := gmailsrc.Authorize(ctx, oc, cfg.TokenFile); err != nil {
-		return err
-	}
-	fmt.Println("Saved token to", cfg.TokenFile)
-	return nil
 }
 
 func newBroker(ctx context.Context, path string) (*config.Config, *broker.Broker, error) {
