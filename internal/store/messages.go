@@ -39,6 +39,8 @@ type Message struct {
 	Subject         string
 	Date            string // raw Date header
 	MessageIDHeader string
+	InReplyTo       string // raw In-Reply-To header
+	References      string // raw References header
 	ListUnsubscribe string
 	AutoSubmitted   string
 	Labels          []string
@@ -118,19 +120,20 @@ func (s *Store) UpsertMessage(ctx context.Context, m Message) (int64, error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO messages(account_id, gmail_id, thread_id, from_header, to_header, cc_header,
-				subject, date_header, message_id_header, list_unsubscribe, auto_submitted, labels,
-				internal_date, body_text)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				subject, date_header, message_id_header, in_reply_to, references_header,
+				list_unsubscribe, auto_submitted, labels, internal_date, body_text)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(account_id, gmail_id) DO UPDATE SET
 				thread_id = excluded.thread_id, from_header = excluded.from_header,
 				to_header = excluded.to_header, cc_header = excluded.cc_header,
 				subject = excluded.subject, date_header = excluded.date_header,
 				message_id_header = excluded.message_id_header,
+				in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
 				list_unsubscribe = excluded.list_unsubscribe, auto_submitted = excluded.auto_submitted,
 				labels = excluded.labels, internal_date = excluded.internal_date,
 				body_text = excluded.body_text`,
 			m.AccountID, m.GmailID, m.ThreadID, m.From, m.To, m.Cc, m.Subject, m.Date,
-			m.MessageIDHeader, m.ListUnsubscribe, m.AutoSubmitted, string(labels),
+			m.MessageIDHeader, m.InReplyTo, m.References, m.ListUnsubscribe, m.AutoSubmitted, string(labels),
 			toMillis(m.InternalDate), m.BodyText)
 		if err != nil {
 			return err
@@ -208,14 +211,14 @@ func (s *Store) HasMessage(ctx context.Context, accountID int64, gmailID string)
 }
 
 const messageCols = `id, account_id, gmail_id, thread_id, from_header, to_header, cc_header, subject,
-	date_header, message_id_header, list_unsubscribe, auto_submitted, labels, internal_date, body_text`
+	date_header, message_id_header, in_reply_to, references_header, list_unsubscribe, auto_submitted, labels, internal_date, body_text`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var labels string
 	var internal int64
 	if err := row.Scan(&m.ID, &m.AccountID, &m.GmailID, &m.ThreadID, &m.From, &m.To, &m.Cc,
-		&m.Subject, &m.Date, &m.MessageIDHeader, &m.ListUnsubscribe, &m.AutoSubmitted,
+		&m.Subject, &m.Date, &m.MessageIDHeader, &m.InReplyTo, &m.References, &m.ListUnsubscribe, &m.AutoSubmitted,
 		&labels, &internal, &m.BodyText); err != nil {
 		return Message{}, notFound(err)
 	}

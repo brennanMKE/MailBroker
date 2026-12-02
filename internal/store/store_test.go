@@ -220,6 +220,7 @@ func TestMessagesThreadsAttachmentsRoundTrip(t *testing.T) {
 		AccountID: acct.ID, GmailID: "m1", ThreadID: tid,
 		From: "Captain <captain@boats.com>", To: "me@example.com", Cc: "crew@boats.com",
 		Subject: "Hull survey", Date: "Mon, 2 Nov 2026 09:00:00 +0000", MessageIDHeader: "<a@boats.com>",
+		InReplyTo: "<z@example.com>", References: "<y@example.com> <z@example.com>",
 		ListUnsubscribe: "", AutoSubmitted: "no", Labels: []string{"INBOX", "UNREAD"},
 		InternalDate: t0, BodyText: "The survey is booked for Thursday.",
 		Attachments: []Attachment{{Name: "survey.pdf", MIMEType: "application/pdf", Size: 1234}},
