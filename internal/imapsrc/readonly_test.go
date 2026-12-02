@@ -35,6 +35,17 @@ var readOnlyAPI = []string{
 	"Client.Search",
 	"Client.Fetch",
 	"Client.Close",
+	// The mailsrc.Source adapter (#0033). It holds no Client between calls
+	// and reaches the server only through the methods above plus the
+	// unexported uidsFrom (UID SEARCH UID n:*).
+	"NewSource",
+	"Source.Profile",
+	"Source.Aliases",
+	"Source.Search",
+	"Source.Thread",
+	"Source.Message",
+	"Source.Changes",
+	"Source.TakeMerges",
 }
 
 // mutatingCommands change the mailbox, its flags or the account. CLOSE is

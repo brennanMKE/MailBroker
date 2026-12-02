@@ -79,6 +79,36 @@ func (c *Client) Search(ctx context.Context, q Query) ([]uint32, error) {
 	return out, nil
 }
 
+// uidsFrom runs UID SEARCH UID min:* on the examined mailbox and returns
+// every UID at or above min, ascending: the mail that arrived since a sync
+// stored min as UIDNEXT. It is unexported because it matches mail outside
+// any group; only Source uses it, to find new mail.
+func (c *Client) uidsFrom(ctx context.Context, min uint32) ([]uint32, error) {
+	if min == 0 {
+		min = 1
+	}
+	var out []uint32
+	err := c.do(ctx, func() error {
+		if c.selected == "" {
+			return errNotExamined
+		}
+		crit := &imap.SearchCriteria{UID: []imap.UIDSet{{imap.UIDRange{Start: imap.UID(min), Stop: 0}}}}
+		data, err := c.ic.UIDSearch(crit, nil).Wait()
+		if err != nil {
+			return err
+		}
+		for _, uid := range data.AllUIDs() {
+			// "n:*" always includes the highest UID, even below n.
+			if u := uint32(uid); u >= min {
+				out = append(out, u)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(a, b int) bool { return out[a] < out[b] })
+	return out, err
+}
+
 // memberTerms returns the search strings for members: the address, or the
 // domain without a leading "@" so subdomains match too.
 func memberTerms(members []Member) []string {

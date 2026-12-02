@@ -116,6 +116,13 @@ func (s *Syncer) incremental(ctx context.Context, acct store.Account) (Increment
 	}
 
 	p := &changesPass{s: s, c: c, acct: acct, seen: map[int64]bool{}}
+	merged, err := s.applyMerges(ctx, c, acct)
+	if err != nil {
+		return res, err
+	}
+	for _, id := range merged {
+		p.touch(id)
+	}
 	if err := p.apply(ctx, changes); err != nil {
 		return res, err
 	}
@@ -326,8 +333,7 @@ func (p *changesPass) addMessage(ctx context.Context, sourceID string) error {
 		return fmt.Errorf("sync: message %s: %w", sourceID, err)
 	}
 	if full.ThreadID == "" {
-		// See searchThreads: threading for sources without thread IDs
-		// comes with issues 0032 and 0033.
+		// See searchThreads: every source assigns threads.
 		p.s.logf("sync: skipping message %q without a thread ID", sourceID)
 		return nil
 	}
