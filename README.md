@@ -80,6 +80,56 @@ Tools:
 - `list_watched_senders`: the addresses and domains that are watched.
 - `check_mail { since_hours?, unread_only?, sender? }`: matching messages, newest first. `sender` must be on the watch list, or the call is refused.
 
+## Run in the background (launchd)
+
+`make install` builds MailBroker (cgo is required for SQLCipher and the Keychain), code-signs it, installs it to `~/Library/Application Support/MailBroker/bin/mailbroker`, and writes and loads a per-user launchd agent, `~/Library/LaunchAgents/com.mailbroker.plist`, which runs `mailbroker serve` at login and restarts it if it crashes. Logs (stdout and stderr) go to `~/Library/Logs/MailBroker/mailbroker.log`. `make uninstall` unloads the agent and removes the plist and the binary. It keeps your logs, your data and the Keychain items.
+
+```sh
+make install SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+make uninstall
+make plist          # print the plist without installing anything
+```
+
+### Start it by hand the first time
+
+The very first run prints a one-time passkey setup code to stdout. Run it yourself in a terminal so the code reaches you, and not a log file that an agent could read:
+
+```sh
+make build
+./mailbroker serve      # copy the setup code, open http://localhost:8025/admin/ and register a passkey
+# Ctrl-C, then:
+make install
+```
+
+Open `http://localhost:…`, not `127.0.0.1`: passkeys are bound to the `localhost` host. If the service ever starts with no passkey registered, it prints a new setup code into `~/Library/Logs/MailBroker/mailbroker.log`. Stop it (`make uninstall`), and run it by hand again.
+
+### Code signing
+
+The Keychain remembers which program may read MailBroker's items by its code signature. An unsigned or ad-hoc-signed binary gets a new identity whenever its code changes, so after a rebuild macOS asks again, "mailbroker wants to use your confidential information". Sign with a stable identity to avoid that. The install signs with the identifier `com.mailbroker` (`SIGN_ID`) and the hardened runtime, and prints the designated requirement it used.
+
+- **Developer ID** (if you're in the Apple Developer Program): create a "Developer ID Application" certificate in Xcode → Settings → Accounts → Manage Certificates, then pass its name as `SIGN_IDENTITY`. `security find-identity -v -p codesigning` lists the names you can use.
+- **Local self-signed certificate** (free): open Keychain Access → Certificate Assistant → Create a Certificate…, name it e.g. `MailBroker Local Signing`, choose Identity Type **Self Signed Root** and Certificate Type **Code Signing**, and create it in the login keychain. Then `make install SIGN_IDENTITY="MailBroker Local Signing"`. If `codesign` reports the identity isn't valid, open the certificate in Keychain Access and set **Trust → Code Signing** to **Always Trust**.
+- **Ad-hoc** (the default, `SIGN_IDENTITY=-`): works, but expect a Keychain prompt after each rebuild that changes the binary. Click **Always Allow**.
+
+The designated requirement for a certificate identity names the identifier and the certificate, so it stays the same across rebuilds. For ad-hoc signing it's the binary's hash (`cdhash H"…"`).
+
+### Settings
+
+All optional, given as `make` variables or environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `SIGN_IDENTITY` | `-` (ad-hoc) | codesign identity name or SHA-1 |
+| `SIGN_ID` | `com.mailbroker` | code-signing identifier; keep it stable |
+| `LABEL` | `com.mailbroker` | launchd label and plist name |
+| `PREFIX` | `~/Library/Application Support/MailBroker` | the binary goes in `$PREFIX/bin` |
+| `LOG_DIR` | `~/Library/Logs/MailBroker` | |
+| `AGENTS_DIR` | `~/Library/LaunchAgents` | |
+| `HEALTH_URL` | `http://localhost:8025/healthz` | checked after loading; `none` skips it |
+| `SERVICE_ENV` | | extra `NAME=value` pairs for the service, space-separated |
+
+To check on the service: `launchctl print gui/$(id -u)/com.mailbroker`, `curl http://localhost:8025/healthz`, and `tail -f ~/Library/Logs/MailBroker/mailbroker.log`.
+
 ## Design notes
 
 - **Why no Gmail search?** The metadata scope doesn't allow Gmail's `q` search, so MailBroker lists recent message IDs in `label` and fetches only the `From` and `Subject` headers, at most `max_scan` messages per query, 8 at a time. Headers are cached in memory. Switching to `gmail.readonly` would allow `from:` searches, but the token could then read every message body. Metadata is the safer trade.
