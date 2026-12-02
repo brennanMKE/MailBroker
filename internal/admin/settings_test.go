@@ -39,7 +39,7 @@ func needsReplyThread(t *testing.T, st *store.Store, arrived time.Time) (threadI
 		t.Fatal(err)
 	}
 	if _, err := st.UpsertMessage(ctx, store.Message{
-		AccountID: acct.ID, GmailID: "m1", ThreadID: th, From: "ann@boat.example", To: "me@example.com",
+		AccountID: acct.ID, SourceID: "m1", ThreadID: th, From: "ann@boat.example", To: "me@example.com",
 		Subject: "Hull", InternalDate: arrived, Labels: []string{"INBOX"},
 	}); err != nil {
 		t.Fatal(err)

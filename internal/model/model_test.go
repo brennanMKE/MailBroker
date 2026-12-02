@@ -63,12 +63,10 @@ const (
 )
 
 var (
-	t0      = time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
-	boat    = Group{Name: "Boat", Domains: []string{"boat.example"}}
-	legal   = Group{Name: "Legal", Addresses: []string{"lee@law.example"}}
-	ident   = Identity{Addresses: []string{me, alias}}
-	sentLbl = []string{"SENT"}
-	inbox   = []string{"INBOX"}
+	t0    = time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	boat  = Group{Name: "Boat", Domains: []string{"boat.example"}}
+	legal = Group{Name: "Legal", Addresses: []string{"lee@law.example"}}
+	ident = Identity{Addresses: []string{me, alias}}
 )
 
 func at(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
@@ -89,120 +87,120 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:   "member to me in To",
-			thread: []Msg{{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: ann, To: []string{me}, Date: at(0)}},
 			group:  boat, want: StatusNeedsReply, since: at(0), id: "a",
 		},
 		{
 			name:   "member to me in Cc",
-			thread: []Msg{{ID: "a", From: ann, To: []string{colleague}, Cc: []string{"Me <ME@home.example>"}, Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: ann, To: []string{colleague}, Cc: []string{"Me <ME@home.example>"}, Date: at(0)}},
 			group:  boat, want: StatusNeedsReply, since: at(0), id: "a",
 		},
 		{
 			name:   "member to my alias",
-			thread: []Msg{{ID: "a", From: ann, To: []string{alias}, Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: ann, To: []string{alias}, Date: at(0)}},
 			group:  boat, want: StatusNeedsReply, since: at(0), id: "a",
 		},
 		{
 			name:   "Bcc only: me not in To or Cc",
-			thread: []Msg{{ID: "a", From: ann, To: []string{colleague}, Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: ann, To: []string{colleague}, Date: at(0)}},
 			group:  boat, want: StatusDone,
 		},
 		{
 			name:   "automated member sender",
-			thread: []Msg{{ID: "a", From: "no-reply@boat.example", To: []string{me}, Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: "no-reply@boat.example", To: []string{me}, Date: at(0)}},
 			group:  boat, want: StatusDone,
 		},
 		{
 			name:   "member mailing list",
-			thread: []Msg{{ID: "a", From: ann, To: []string{me}, ListUnsubscribe: "<https://boat.example/u>", Labels: inbox, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: ann, To: []string{me}, ListUnsubscribe: "<https://boat.example/u>", Date: at(0)}},
 			group:  boat, want: StatusDone,
 		},
 		{
 			name: "colleague replied after them",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me, colleague}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: colleague, To: []string{ann}, Cc: []string{me}, Labels: inbox, Date: at(1)},
+				{ID: "a", From: ann, To: []string{me, colleague}, Date: at(0)},
+				{ID: "b", From: colleague, To: []string{ann}, Cc: []string{me}, Date: at(1)},
 			},
 			group: boat, want: StatusDone,
 		},
 		{
 			name: "me replied",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: me, To: []string{ann}, Labels: sentLbl, Date: at(1)},
+				{ID: "a", From: ann, To: []string{me}, Date: at(0)},
+				{ID: "b", From: me, To: []string{ann}, FromMe: true, Date: at(1)},
 			},
 			group: boat, want: StatusWaitingOnThem, since: at(1), id: "b",
 		},
 		{
 			name: "me replied from alias, recognised by SENT label",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: "other-alias@x.example", To: []string{ann}, Labels: []string{"SENT", "INBOX"}, Date: at(1)},
+				{ID: "a", From: ann, To: []string{me}, Date: at(0)},
+				{ID: "b", From: "other-alias@x.example", To: []string{ann}, FromMe: true, Date: at(1)},
 			},
 			group: boat, want: StatusWaitingOnThem, since: at(1), id: "b",
 		},
 		{
 			name: "member answered my reply",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: me, To: []string{ann}, Labels: sentLbl, Date: at(1)},
-				{ID: "c", From: ann, To: []string{me}, Labels: inbox, Date: at(2)},
+				{ID: "a", From: ann, To: []string{me}, Date: at(0)},
+				{ID: "b", From: me, To: []string{ann}, FromMe: true, Date: at(1)},
+				{ID: "c", From: ann, To: []string{me}, Date: at(2)},
 			},
 			group: boat, want: StatusNeedsReply, since: at(2), id: "c",
 		},
 		{
 			name:   "my outgoing with no answer",
-			thread: []Msg{{ID: "a", From: me, To: []string{bob}, Labels: sentLbl, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: me, To: []string{bob}, FromMe: true, Date: at(0)}},
 			group:  boat, want: StatusWaitingOnThem, since: at(0), id: "a",
 		},
 		{
 			name:   "my outgoing to member in Cc",
-			thread: []Msg{{ID: "a", From: me, To: []string{outsider}, Cc: []string{bob}, Labels: sentLbl, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: me, To: []string{outsider}, Cc: []string{bob}, FromMe: true, Date: at(0)}},
 			group:  boat, want: StatusWaitingOnThem, since: at(0), id: "a",
 		},
 		{
 			name:   "my outgoing to non-members only",
-			thread: []Msg{{ID: "a", From: me, To: []string{outsider}, Labels: sentLbl, Date: at(0)}},
+			thread: []Msg{{ID: "a", From: me, To: []string{outsider}, FromMe: true, Date: at(0)}},
 			group:  boat, want: StatusDone,
 		},
 		{
 			name: "my outgoing answered by outsider only",
 			thread: []Msg{
-				{ID: "a", From: me, To: []string{bob}, Labels: sentLbl, Date: at(0)},
-				{ID: "b", From: outsider, To: []string{me}, Labels: inbox, Date: at(1)},
+				{ID: "a", From: me, To: []string{bob}, FromMe: true, Date: at(0)},
+				{ID: "b", From: outsider, To: []string{me}, Date: at(1)},
 			},
 			group: boat, want: StatusWaitingOnThem, since: at(0), id: "a",
 		},
 		{
 			name: "mixed group members: second member is latest",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me, bob}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: me, To: []string{ann, bob}, Labels: sentLbl, Date: at(1)},
-				{ID: "c", From: bob, To: []string{ann}, Cc: []string{me}, Labels: inbox, Date: at(2)},
+				{ID: "a", From: ann, To: []string{me, bob}, Date: at(0)},
+				{ID: "b", From: me, To: []string{ann, bob}, FromMe: true, Date: at(1)},
+				{ID: "c", From: bob, To: []string{ann}, Cc: []string{me}, Date: at(2)},
 			},
 			group: boat, want: StatusNeedsReply, since: at(2), id: "c",
 		},
 		{
 			name: "mixed group members: member replied to member after me",
 			thread: []Msg{
-				{ID: "a", From: me, To: []string{ann, bob}, Labels: sentLbl, Date: at(0)},
-				{ID: "b", From: bob, To: []string{ann}, Labels: inbox, Date: at(1)},
+				{ID: "a", From: me, To: []string{ann, bob}, FromMe: true, Date: at(0)},
+				{ID: "b", From: bob, To: []string{ann}, Date: at(1)},
 			},
 			group: boat, want: StatusDone,
 		},
 		{
 			name: "out of order input is sorted by date",
 			thread: []Msg{
-				{ID: "b", From: me, To: []string{ann}, Labels: sentLbl, Date: at(1)},
-				{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)},
+				{ID: "b", From: me, To: []string{ann}, FromMe: true, Date: at(1)},
+				{ID: "a", From: ann, To: []string{me}, Date: at(0)},
 			},
 			group: boat, want: StatusWaitingOnThem, since: at(1), id: "b",
 		},
 		{
 			name: "draft reply is ignored",
 			thread: []Msg{
-				{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)},
-				{ID: "b", From: me, To: []string{ann}, Labels: []string{"DRAFT"}, Date: at(1)},
+				{ID: "a", From: ann, To: []string{me}, Date: at(0)},
+				{ID: "b", From: me, To: []string{ann}, Draft: true, Date: at(1)},
 			},
 			group: boat, want: StatusNeedsReply, since: at(0), id: "a",
 		},
@@ -221,9 +219,9 @@ func TestClassifyThreadSpanningTwoGroups(t *testing.T) {
 	// Lee (Legal) asks me something, I write to Ann (Boat), then Lee
 	// follows up to me and Ann.
 	thread := []Msg{
-		{ID: "a", From: lawyer, To: []string{me}, Cc: []string{ann}, Labels: inbox, Date: at(0)},
-		{ID: "b", From: me, To: []string{ann}, Labels: sentLbl, Date: at(1)},
-		{ID: "c", From: lawyer, To: []string{me, ann}, Labels: inbox, Date: at(2)},
+		{ID: "a", From: lawyer, To: []string{me}, Cc: []string{ann}, Date: at(0)},
+		{ID: "b", From: me, To: []string{ann}, FromMe: true, Date: at(1)},
+		{ID: "c", From: lawyer, To: []string{me, ann}, Date: at(2)},
 	}
 	if got := Classify(thread, legal, ident); got.Status != StatusNeedsReply || got.AwaitingID != "c" {
 		t.Errorf("legal: %+v; want needs_reply on c", got)
@@ -236,7 +234,7 @@ func TestClassifyThreadSpanningTwoGroups(t *testing.T) {
 }
 
 func TestClassifyNeverReturnsDismissed(t *testing.T) {
-	thread := []Msg{{ID: "a", From: ann, To: []string{me}, Labels: inbox, Date: at(0)}}
+	thread := []Msg{{ID: "a", From: ann, To: []string{me}, Date: at(0)}}
 	if got := Classify(thread, boat, ident); got.Status == StatusDismissed {
 		t.Fatalf("Classify returned dismissed")
 	}

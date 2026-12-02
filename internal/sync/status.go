@@ -300,11 +300,12 @@ func statusClearsDismissal(prev store.ThreadStatus, res model.Result) bool {
 // statusMsg maps a stored message onto the classifier's view of it.
 func statusMsg(m store.Message) model.Msg {
 	return model.Msg{
-		ID:              m.GmailID,
+		ID:              m.SourceID,
 		From:            m.From,
 		To:              statusAddrList(m.To),
 		Cc:              statusAddrList(m.Cc),
-		Labels:          m.Labels,
+		FromMe:          m.FromMe,
+		Draft:           m.Draft,
 		Date:            m.InternalDate,
 		ListUnsubscribe: m.ListUnsubscribe,
 		AutoSubmitted:   m.AutoSubmitted,

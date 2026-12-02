@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
-	gmail "google.golang.org/api/gmail/v1"
-
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/model"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
@@ -18,17 +15,18 @@ import (
 // IncrementalResult reports what one incremental pass did.
 type IncrementalResult struct {
 	// FullResync is true when the pass ran a backfill of every group
-	// instead of reading history: the stored history ID had expired, or
-	// the account had none yet.
+	// instead of reading changes: the stored cursor had expired, or the
+	// account had none yet.
 	FullResync bool
 	// ThreadIDs are the internal IDs of the threads the pass touched, each
 	// once. Status is recomputed for these through OnThreadsChanged.
 	ThreadIDs []int64
 	// Added counts new messages stored, Deleted the messages removed and
-	// LabelsUpdated the stored messages whose labels were refreshed.
-	Added, Deleted, LabelsUpdated int
-	// HistoryID is the history ID stored for the next pass.
-	HistoryID uint64
+	// FlagsUpdated the stored messages whose flags (FromMe, Draft, labels)
+	// were refreshed.
+	Added, Deleted, FlagsUpdated int
+	// Cursor is the change cursor stored for the next pass.
+	Cursor string
 	// AliasesChanged is true when the pass refreshed the account's send-as
 	// aliases and the list changed. Every stored thread of the account is
 	// then included in ThreadIDs, since "you" changed for all of them.
@@ -36,30 +34,30 @@ type IncrementalResult struct {
 }
 
 // Incremental runs one incremental sync pass for an account. It reads the
-// changes since the stored history ID (users.history.list) and applies them:
+// changes since the stored cursor (mailsrc.Source.Changes) and applies them:
 //
-//   - messagesAdded: the message is fetched and stored when it matches a
-//     group locally (the whole thread is then stored, as in Backfill), or
-//     when its thread is already stored.
-//   - labelsAdded/labelsRemoved: a stored message's labels are refreshed.
-//   - messagesDeleted: a stored message is removed.
+//   - Added: the message is fetched and stored when it matches a group
+//     locally (the whole thread is then stored, as in Backfill), or when its
+//     thread is already stored.
+//   - Changed: a stored message's FromMe, Draft and labels are refreshed.
+//   - Deleted: a stored message is removed.
 //
-// The new history ID is stored only after every change was applied, so a
+// The new cursor is stored only after every change was applied, so a
 // failed pass is retried from the same point. Then OnThreadsChanged is
 // called with the touched threads.
 //
-// When the history ID has expired (gmailsrc.ErrHistoryExpired), or the
-// account has none yet, every group's backfill progress is reset and the
-// account is backfilled from the group start dates instead.
+// When the cursor has expired (mailsrc.ErrCursorExpired), or the account
+// has none yet, every group's backfill progress is reset and the account is
+// backfilled from the group start dates instead.
 //
-// When Gmail authorization fails (gmailsrc.ErrReauth), the account is marked
-// store.AccountNeedsReconnect and the error is returned; callers should stop
-// syncing the account until it is reconnected.
+// When the source's credentials fail (mailsrc.ErrReauth), the account is
+// marked store.AccountNeedsReconnect and the error is returned; callers
+// should stop syncing the account until it is reconnected.
 func (s *Syncer) Incremental(ctx context.Context, acct store.Account) (IncrementalResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.incremental(ctx, acct)
-	if err != nil && errors.Is(err, gmailsrc.ErrReauth) {
+	if err != nil && errors.Is(err, mailsrc.ErrReauth) {
 		if serr := s.Store.SetAccountState(ctx, acct.ID, store.AccountNeedsReconnect, err.Error()); serr != nil {
 			return res, errors.Join(err, serr)
 		}
@@ -70,7 +68,7 @@ func (s *Syncer) Incremental(ctx context.Context, acct store.Account) (Increment
 
 func (s *Syncer) incremental(ctx context.Context, acct store.Account) (IncrementalResult, error) {
 	var res IncrementalResult
-	c, err := s.client(ctx, acct)
+	c, err := s.source(ctx, acct)
 	if err != nil {
 		return res, err
 	}
@@ -104,21 +102,20 @@ func (s *Syncer) incremental(ctx context.Context, acct store.Account) (Increment
 	if err != nil {
 		return res, err
 	}
-	start, err := strconv.ParseUint(state.HistoryID, 10, 64)
-	if err != nil {
-		return res, fmt.Errorf("sync: stored history ID %q for %s: %w", state.HistoryID, acct.Email, err)
-	}
-
-	changes, newID, err := c.History(ctx, start)
-	if errors.Is(err, gmailsrc.ErrHistoryExpired) {
-		s.logf("sync: history for %s expired; running a full resync", acct.Email)
+	changes, err := c.Changes(ctx, state.Cursor)
+	if errors.Is(err, mailsrc.ErrCursorExpired) {
+		s.logf("sync: change cursor for %s expired; running a full resync", acct.Email)
 		return resync()
 	}
 	if err != nil {
-		return res, fmt.Errorf("sync: history of %s: %w", acct.Email, err)
+		return res, fmt.Errorf("sync: changes of %s: %w", acct.Email, err)
+	}
+	newCursor := changes.Cursor
+	if newCursor == "" {
+		newCursor = state.Cursor
 	}
 
-	p := &historyPass{s: s, c: c, acct: acct, seen: map[int64]bool{}}
+	p := &changesPass{s: s, c: c, acct: acct, seen: map[int64]bool{}}
 	if err := p.apply(ctx, changes); err != nil {
 		return res, err
 	}
@@ -132,32 +129,32 @@ func (s *Syncer) incremental(ctx context.Context, acct store.Account) (Increment
 		}
 		res.AliasesChanged = true
 	}
-	res.ThreadIDs, res.Added, res.Deleted, res.LabelsUpdated = p.threads, p.added, p.deleted, p.labels
+	res.ThreadIDs, res.Added, res.Deleted, res.FlagsUpdated = p.threads, p.added, p.deleted, p.flags
 
-	if newID != start {
-		if err := s.Store.SetHistoryID(ctx, acct.ID, strconv.FormatUint(newID, 10)); err != nil {
+	if newCursor != state.Cursor {
+		if err := s.Store.SetSyncCursor(ctx, acct.ID, newCursor); err != nil {
 			return res, err
 		}
 	}
-	res.HistoryID = newID
-	if p.added+p.deleted+p.labels > 0 {
-		s.logf("sync: %s: %d added, %d deleted, %d label changes in %d threads",
-			acct.Email, p.added, p.deleted, p.labels, len(p.threads))
+	res.Cursor = newCursor
+	if p.added+p.deleted+p.flags > 0 {
+		s.logf("sync: %s: %d added, %d deleted, %d flag changes in %d threads",
+			acct.Email, p.added, p.deleted, p.flags, len(p.threads))
 	}
 	if s.OnThreadsChanged != nil && len(res.ThreadIDs) > 0 {
 		if err := s.OnThreadsChanged(ctx, res.ThreadIDs); err != nil {
-			return res, fmt.Errorf("sync: after history pass for %s: %w", acct.Email, err)
+			return res, fmt.Errorf("sync: after changes pass for %s: %w", acct.Email, err)
 		}
 	}
 	return res, nil
 }
 
 // fullResync backfills every group from its start date, ignoring earlier
-// progress, and stores the history ID read before the backfill started.
+// progress, and stores the cursor read before the backfill started.
 // Backfill calls OnThreadsChanged per group.
-func (s *Syncer) fullResync(ctx context.Context, c gmailsrc.Client, acct store.Account) (IncrementalResult, error) {
+func (s *Syncer) fullResync(ctx context.Context, c mailsrc.Source, acct store.Account) (IncrementalResult, error) {
 	res := IncrementalResult{FullResync: true}
-	// Read the history ID first so changes made during the backfill are
+	// Read the cursor first so changes made during the backfill are
 	// replayed by the next pass.
 	prof, err := c.Profile(ctx)
 	if err != nil {
@@ -177,18 +174,18 @@ func (s *Syncer) fullResync(ctx context.Context, c gmailsrc.Client, acct store.A
 	if err != nil {
 		return res, err
 	}
-	// Backfill never overwrites an existing history ID, so store it here.
-	if err := s.Store.SetHistoryID(ctx, acct.ID, strconv.FormatUint(prof.HistoryId, 10)); err != nil {
+	// Backfill never overwrites an existing cursor, so store it here.
+	if err := s.Store.SetSyncCursor(ctx, acct.ID, prof.Cursor); err != nil {
 		return res, err
 	}
-	res.HistoryID = prof.HistoryId
+	res.Cursor = prof.Cursor
 	return res, nil
 }
 
 // refreshAliasesForPass refreshes the account's send-as aliases when they
 // are stale (0025) and reports whether the stored list changed. Failures are
 // only logged, so an alias problem never stops mail from syncing.
-func (s *Syncer) refreshAliasesForPass(ctx context.Context, c gmailsrc.Client, acct store.Account) bool {
+func (s *Syncer) refreshAliasesForPass(ctx context.Context, c mailsrc.Source, acct store.Account) bool {
 	before, err := s.Store.AccountAliases(ctx, acct.ID)
 	if err != nil {
 		s.logf("sync: send-as aliases of %s: %v", acct.Email, err)
@@ -250,10 +247,10 @@ func mergeIDs(a, b []int64) []int64 {
 	return a
 }
 
-// historyPass applies one batch of history changes to the store.
-type historyPass struct {
+// changesPass applies one batch of source changes to the store.
+type changesPass struct {
 	s    *Syncer
-	c    gmailsrc.Client
+	c    mailsrc.Source
 	acct store.Account
 
 	groups []matchGroup // loaded on first use
@@ -261,7 +258,7 @@ type historyPass struct {
 	threads []int64
 	seen    map[int64]bool
 
-	added, deleted, labels int
+	added, deleted, flags int
 }
 
 // matchGroup is a group ready for local matching.
@@ -272,17 +269,14 @@ type matchGroup struct {
 	start time.Time
 }
 
-func (p *historyPass) touch(threadID int64) {
+func (p *changesPass) touch(threadID int64) {
 	if threadID != 0 && !p.seen[threadID] {
 		p.seen[threadID] = true
 		p.threads = append(p.threads, threadID)
 	}
 }
 
-func (p *historyPass) apply(ctx context.Context, ch *gmailsrc.HistoryChanges) error {
-	if ch == nil {
-		return nil
-	}
+func (p *changesPass) apply(ctx context.Context, ch mailsrc.Changes) error {
 	for _, id := range ch.Deleted {
 		if err := p.deleteMessage(ctx, id); err != nil {
 			return err
@@ -293,18 +287,18 @@ func (p *historyPass) apply(ctx context.Context, ch *gmailsrc.HistoryChanges) er
 			return err
 		}
 	}
-	return p.refreshLabels(ctx, ch.LabelsChanged)
+	return p.refreshFlags(ctx, ch.Changed)
 }
 
-func (p *historyPass) deleteMessage(ctx context.Context, gmailID string) error {
-	m, err := p.s.Store.GetMessageByGmailID(ctx, p.acct.ID, gmailID)
+func (p *changesPass) deleteMessage(ctx context.Context, sourceID string) error {
+	m, err := p.s.Store.GetMessageBySourceID(ctx, p.acct.ID, sourceID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil // never stored
 	}
 	if err != nil {
 		return err
 	}
-	if err := p.s.Store.DeleteMessage(ctx, p.acct.ID, gmailID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := p.s.Store.DeleteMessage(ctx, p.acct.ID, sourceID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	p.deleted++
@@ -314,22 +308,28 @@ func (p *historyPass) deleteMessage(ctx context.Context, gmailID string) error {
 
 // addMessage stores a new message if it matches a group or belongs to a
 // thread that is already stored.
-func (p *historyPass) addMessage(ctx context.Context, gmailID string) error {
-	stored, err := p.s.Store.HasMessage(ctx, p.acct.ID, gmailID)
+func (p *changesPass) addMessage(ctx context.Context, sourceID string) error {
+	stored, err := p.s.Store.HasMessage(ctx, p.acct.ID, sourceID)
 	if err != nil {
 		return err
 	}
 	if stored {
 		// Already stored (e.g. by a backfill during the same window): only
-		// its labels may have changed.
-		return p.refreshLabels(ctx, []string{gmailID})
+		// its flags may have changed.
+		return p.refreshFlags(ctx, []string{sourceID})
 	}
-	full, err := p.c.GetFull(ctx, gmailID)
-	if gmailsrc.IsNotFound(err) {
+	full, err := p.c.Message(ctx, sourceID)
+	if errors.Is(err, mailsrc.ErrNotFound) {
 		return nil // deleted since it was listed
 	}
 	if err != nil {
-		return fmt.Errorf("sync: message %s: %w", gmailID, err)
+		return fmt.Errorf("sync: message %s: %w", sourceID, err)
+	}
+	if full.ThreadID == "" {
+		// See searchThreads: threading for sources without thread IDs
+		// comes with issues 0032 and 0033.
+		p.s.logf("sync: skipping message %q without a thread ID", sourceID)
+		return nil
 	}
 
 	groups, err := p.matchGroups(ctx)
@@ -337,17 +337,15 @@ func (p *historyPass) addMessage(ctx context.Context, gmailID string) error {
 		return err
 	}
 	var matched []matchGroup
-	if !hasLabel(full.LabelIds, model.LabelDraft) {
-		from, to, cc := header(full, "From"), header(full, "To"), header(full, "Cc")
-		date := time.UnixMilli(full.InternalDate)
+	if !full.Draft {
 		for _, g := range groups {
-			if !date.Before(g.start) && MessageMatches(g.g, from, to, cc) {
+			if !full.Date.Before(g.start) && MessageMatches(g.g, full.From, full.To, full.Cc) {
 				matched = append(matched, g)
 			}
 		}
 	}
 
-	thread, err := p.s.Store.GetThreadByGmailID(ctx, p.acct.ID, full.ThreadId)
+	thread, err := p.s.Store.GetThreadBySourceID(ctx, p.acct.ID, full.ThreadID)
 	threadStored := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -364,7 +362,7 @@ func (p *historyPass) addMessage(ctx context.Context, gmailID string) error {
 
 	threadID := thread.ID
 	if !threadStored {
-		if threadID, err = p.s.Store.UpsertThread(ctx, p.acct.ID, full.ThreadId); err != nil {
+		if threadID, err = p.s.Store.UpsertThread(ctx, p.acct.ID, full.ThreadID); err != nil {
 			return err
 		}
 	}
@@ -381,7 +379,7 @@ func (p *historyPass) addMessage(ctx context.Context, gmailID string) error {
 		if i == 0 && len(threadGroups) == 0 {
 			// A thread that is new to every group: store the rest of it,
 			// as backfill would, so the classifier sees full context.
-			id, fetched, err := p.s.backfillThread(ctx, p.c, p.acct, g.id, g.g, g.start, full.ThreadId)
+			id, fetched, err := p.s.backfillThread(ctx, p.c, p.acct, g.id, g.g, g.start, full.ThreadID)
 			if err != nil {
 				return err
 			}
@@ -397,14 +395,14 @@ func (p *historyPass) addMessage(ctx context.Context, gmailID string) error {
 	return nil
 }
 
-// refreshLabels updates the labels of the stored messages among ids. It
-// reads each affected thread's metadata once.
-func (p *historyPass) refreshLabels(ctx context.Context, ids []string) error {
-	byThread := map[string][]string{} // Gmail thread ID -> Gmail message IDs
+// refreshFlags updates FromMe, Draft and the labels of the stored messages
+// among ids. It reads each affected thread from the source once.
+func (p *changesPass) refreshFlags(ctx context.Context, ids []string) error {
+	byThread := map[string][]string{} // source thread ID -> source message IDs
 	var order []string
 	threadIDs := map[string]int64{}
 	for _, id := range ids {
-		m, err := p.s.Store.GetMessageByGmailID(ctx, p.acct.ID, id)
+		m, err := p.s.Store.GetMessageBySourceID(ctx, p.acct.ID, id)
 		if errors.Is(err, store.ErrNotFound) {
 			continue // not group mail
 		}
@@ -415,36 +413,34 @@ func (p *historyPass) refreshLabels(ctx context.Context, ids []string) error {
 		if err != nil {
 			return err
 		}
-		if _, ok := byThread[t.GmailID]; !ok {
-			order = append(order, t.GmailID)
-			threadIDs[t.GmailID] = t.ID
+		if _, ok := byThread[t.SourceID]; !ok {
+			order = append(order, t.SourceID)
+			threadIDs[t.SourceID] = t.ID
 		}
-		byThread[t.GmailID] = append(byThread[t.GmailID], id)
+		byThread[t.SourceID] = append(byThread[t.SourceID], id)
 	}
 	for _, tid := range order {
-		th, err := p.c.GetThreadMetadata(ctx, tid)
-		if gmailsrc.IsNotFound(err) {
-			continue // deleted; history reports the deletions
+		msgs, err := p.c.Thread(ctx, tid)
+		if errors.Is(err, mailsrc.ErrNotFound) {
+			continue // deleted; Changes reports the deletions
 		}
 		if err != nil {
 			return fmt.Errorf("sync: thread %s: %w", tid, err)
 		}
-		labels := map[string]*gmail.Message{}
-		for _, m := range th.Messages {
-			if m != nil {
-				labels[m.Id] = m
-			}
+		byID := map[string]mailsrc.Message{}
+		for _, m := range msgs {
+			byID[m.ID] = m
 		}
 		for _, id := range byThread[tid] {
-			m, ok := labels[id]
+			m, ok := byID[id]
 			if !ok {
 				continue // no longer in the thread
 			}
-			if err := p.s.Store.UpdateMessageLabels(ctx, p.acct.ID, id, m.LabelIds); err != nil &&
+			if err := p.s.Store.UpdateMessageFlags(ctx, p.acct.ID, id, messageFlags(m)); err != nil &&
 				!errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			p.labels++
+			p.flags++
 			p.touch(threadIDs[tid])
 		}
 	}
@@ -453,7 +449,7 @@ func (p *historyPass) refreshLabels(ctx context.Context, ids []string) error {
 
 // matchGroups loads every group with its members and start time once per
 // pass.
-func (p *historyPass) matchGroups(ctx context.Context) ([]matchGroup, error) {
+func (p *changesPass) matchGroups(ctx context.Context) ([]matchGroup, error) {
 	if p.groups != nil {
 		return p.groups, nil
 	}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
@@ -18,7 +18,7 @@ type env struct {
 	st    *store.Store
 	acct  store.Account
 	group store.Group
-	fake  *fakeGmail
+	fake  *fakeSource
 	sy    *Syncer
 	hook  [][]int64
 }
@@ -93,7 +93,7 @@ func setup(t *testing.T) *env {
 		}
 	}
 	e := &env{st: st, acct: acct, group: g, fake: newFake(mailbox()...)}
-	e.sy = New(st, func(context.Context, store.Account) (gmailsrc.Client, error) { return e.fake, nil })
+	e.sy = New(st, func(context.Context, store.Account) (mailsrc.Source, error) { return e.fake, nil })
 	e.sy.Logf = t.Logf
 	e.sy.OnThreadsChanged = func(_ context.Context, ids []int64) error {
 		e.hook = append(e.hook, ids)
@@ -104,7 +104,7 @@ func setup(t *testing.T) *env {
 
 func (e *env) thread(t *testing.T, gmailID string) (store.Thread, bool) {
 	t.Helper()
-	th, err := e.st.GetThreadByGmailID(context.Background(), e.acct.ID, gmailID)
+	th, err := e.st.GetThreadBySourceID(context.Background(), e.acct.ID, gmailID)
 	if errors.Is(err, store.ErrNotFound) {
 		return th, false
 	}
@@ -154,17 +154,14 @@ func TestBackfillStoresMatchingThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The query covers cc: and the bare domain term, and starts at the
-	// group's start date.
-	if len(e.fake.queries) != 1 {
+	// One search covers every member and starts at the group's start date.
+	if len(e.fake.searches) != 1 {
 		t.Fatalf("queries = %q", e.fake.queries)
 	}
-	q := e.fake.queries[0]
-	for _, want := range []string{"cc:(", "@client.com OR client.com", "bob@shipyard.org",
-		" after:" + "1788220800"} {
-		if !strings.Contains(q, want) {
-			t.Errorf("query %q lacks %q", q, want)
-		}
+	q := e.fake.searches[0]
+	if !slices.Equal(q.Addresses, []string{"bob@shipyard.org"}) || !slices.Equal(q.Domains, []string{"client.com"}) ||
+		q.Since.Unix() != 1788220800 {
+		t.Errorf("query = %+v", q)
 	}
 
 	// t1 (reply chain), t2 (member on Cc only) and t3 (subdomain) match.
@@ -187,7 +184,7 @@ func TestBackfillStoresMatchingThreads(t *testing.T) {
 
 	// The whole thread is stored, including your earlier message.
 	t1 := e.messages(t, "t1")
-	if len(t1) != 3 || t1[0].GmailID != "m1a" || !t1[0].HasLabel("SENT") {
+	if len(t1) != 3 || t1[0].SourceID != "m1a" || !t1[0].FromMe || t1[1].FromMe || !t1[0].HasLabel("SENT") {
 		t.Fatalf("t1 messages = %+v", t1)
 	}
 	m1b := t1[1]
@@ -224,10 +221,10 @@ func TestBackfillStoresMatchingThreads(t *testing.T) {
 		t.Errorf("group-scoped search for specs: %v, %v", hits, err)
 	}
 
-	// The history ID was recorded, progress is complete, and the hook saw
+	// The cursor was recorded, progress is complete, and the hook saw
 	// the matched threads.
 	ss, err := e.st.GetSyncState(ctx, e.acct.ID)
-	if err != nil || ss.HistoryID != "4242" {
+	if err != nil || ss.Cursor != "4242" {
 		t.Errorf("sync state = %+v, %v", ss, err)
 	}
 	p, err := e.st.GetBackfillProgress(ctx, e.acct.ID, e.group.ID)
@@ -317,7 +314,7 @@ func TestBackfillResumesAfterFailure(t *testing.T) {
 		t.Fatalf("progress after failure = %+v, %v; want in progress", p, err)
 	}
 	if _, err := e.st.GetSyncState(ctx, e.acct.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("history ID recorded by a failed backfill: %v", err)
+		t.Fatalf("cursor recorded by a failed backfill: %v", err)
 	}
 	if len(e.hook) != 0 {
 		t.Fatalf("hook called on failure: %v", e.hook)
@@ -344,7 +341,7 @@ func TestBackfillResumesAfterFailure(t *testing.T) {
 	if got := sorted(res.ThreadIDs); !slices.Equal(got, want) {
 		t.Errorf("ThreadIDs after resume = %v, want %v (including threads done before)", got, want)
 	}
-	if ss, err := e.st.GetSyncState(ctx, e.acct.ID); err != nil || ss.HistoryID != "4242" {
+	if ss, err := e.st.GetSyncState(ctx, e.acct.ID); err != nil || ss.Cursor != "4242" {
 		t.Errorf("sync state = %+v, %v", ss, err)
 	}
 	if p, _ := e.st.GetBackfillProgress(ctx, e.acct.ID, e.group.ID); !p.Completed() {
@@ -352,20 +349,20 @@ func TestBackfillResumesAfterFailure(t *testing.T) {
 	}
 }
 
-func TestBackfillKeepsExistingHistoryID(t *testing.T) {
+func TestBackfillKeepsExistingCursor(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t)
-	if err := e.st.SetHistoryID(ctx, e.acct.ID, "9999"); err != nil {
+	if err := e.st.SetSyncCursor(ctx, e.acct.ID, "9999"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.sy.Backfill(ctx, e.acct, e.group); err != nil {
 		t.Fatal(err)
 	}
 	if e.fake.profileCalls != 0 {
-		t.Errorf("Profile called %d times with a history ID already stored", e.fake.profileCalls)
+		t.Errorf("Profile called %d times with a cursor already stored", e.fake.profileCalls)
 	}
-	if ss, _ := e.st.GetSyncState(ctx, e.acct.ID); ss.HistoryID != "9999" {
-		t.Errorf("history ID overwritten: %q", ss.HistoryID)
+	if ss, _ := e.st.GetSyncState(ctx, e.acct.ID); ss.Cursor != "9999" {
+		t.Errorf("cursor overwritten: %q", ss.Cursor)
 	}
 }
 
@@ -418,5 +415,24 @@ func TestAddressList(t *testing.T) {
 		if len(got) != len(want) || (len(want) > 0 && !slices.Equal(got, want)) {
 			t.Errorf("AddressList(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestBackfillSkipsMessagesWithoutThreadID: until header threading lands
+// (issues 0032, 0033), a source message without a thread ID can't be stored;
+// the backfill skips it and still stores the rest.
+func TestBackfillSkipsMessagesWithoutThreadID(t *testing.T) {
+	e := setup(t)
+	e.fake.msgs = append(e.fake.msgs, fakeMsg{id: "m-loose", from: "bob@shipyard.org", to: "me@mine.com",
+		subject: "No thread", body: "Hi.", labels: []string{"INBOX"}, date: day(2026, 9, 12, 9)})
+	res, err := e.sy.Backfill(context.Background(), e.acct, e.group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.stored(t, "m-loose") || e.fake.fullCalls["m-loose"] != 0 {
+		t.Error("message without a thread ID was stored or fetched")
+	}
+	if got, want := sorted(res.ThreadIDs), e.threadIDs(t, "t1", "t2", "t3"); !slices.Equal(got, want) {
+		t.Errorf("ThreadIDs = %v, want %v", got, want)
 	}
 }

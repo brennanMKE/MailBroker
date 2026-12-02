@@ -193,14 +193,14 @@ func overdueThread(ctx context.Context, c *Call, ts store.ThreadStatus, accounts
 	item := overdueItem{
 		ThreadID:  t.ID,
 		Subject:   t.Subject,
-		GmailLink: "https://mail.google.com/mail/u/" + url.PathEscape(a.Email) + "/#all/" + t.GmailID,
+		GmailLink: "https://mail.google.com/mail/u/" + url.PathEscape(a.Email) + "/#all/" + t.SourceID,
 	}
 	// The awaited message is the latest one not sent by you at or before
 	// awaiting_since (the classifier sets awaiting_since to its arrival).
 	var awaited *store.Message
 	for i := range msgs {
 		m := &msgs[i]
-		if m.HasLabel("SENT") {
+		if m.FromMe {
 			continue
 		}
 		if ts.AwaitingSince != nil && m.InternalDate.After(*ts.AwaitingSince) {

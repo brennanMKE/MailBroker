@@ -32,21 +32,27 @@ Agents run under sandbox restrictions, and MailBroker doesn't. **The sandbox, no
 
 ## Decisions
 
-### Gmail access
+### Mail access (provider-neutral, decided 2026-12-02)
+- Sync reads every account through one provider-neutral interface, `mailsrc.Source` (`internal/mailsrc`): identify the account and its change cursor (`Profile`), list its other addresses (`Aliases`), search for mail from, to or cc a set of addresses and domains since a date (`Search`), fetch a thread's headers (`Thread`) or one full message (`Message`), and list what changed since an opaque per-account cursor (`Changes`). Each message says whether you sent it (`FromMe`) and whether it is a draft.
+- Each account has a `provider`: `gmail_api` (the Gmail REST API, below) or `imap` (standard IMAP with an app password; host, port, username and TLS mode are stored per account, the password in the Keychain). IMAP is being added in M6; the Gmail API stays as one implementation until it is retired.
+- IDs, cursors and labels are the source's own and opaque to sync: Gmail message and thread IDs, the history ID as the cursor, label IDs for display only.
+
+### Gmail API access
 - Scope: `gmail.readonly`, requested only by the server. OAuth uses a Desktop-app client with a loopback redirect and PKCE.
 - You connect an account from the web UI. Start with one account; the data model is multi-account from the start (every row carries `account_id`).
 - Refresh tokens are stored in the macOS Keychain, not in files. Handle `invalid_grant` (the 7-day expiry while the OAuth app is in Testing) by showing "reconnect" in the web UI and in the agent tools' status.
 
 ### Storage
 - SQLite encrypted as a whole file with SQLCipher (cgo), so the FTS index is encrypted too. The database key is generated on first run and stored in the Keychain.
-- Stored per message: the headers (From, To, Cc, Subject, Date, Message-ID, List-Unsubscribe and Auto-Submitted), Gmail labels, thread ID, and the plain-text body with quoted replies trimmed. Attachments are recorded by name, MIME type and size only, never downloaded.
+- Stored per message: the headers (From, To, Cc, Subject, Date, Message-ID, List-Unsubscribe and Auto-Submitted), the source's message and thread IDs (`source_id`), `from_me` and `draft` as the source reported them at sync time, the provider's labels or flags (display only), and the plain-text body with quoted replies trimmed. Attachments are recorded by name, MIME type and size only, never downloaded.
 - Only mail that matches some group is stored.
 
 ### Sync
-- **Backfill:** when a group is created, or members are added, search Gmail for `from:` or `to:` any member, `after:` the group's start date (set per group, default 90 days back).
-- **Incremental:** poll `users.history.list` from the stored `historyId` every few minutes. If the history ID has expired (404), fall back to a backfill from the group start dates.
+- **Backfill:** when a group is created, or members are added, search the source for mail from, to or cc any member since the group's start date (set per group, default 90 days back). For the Gmail API that is `from:`/`to:`/`cc:` with `after:`.
+- **Incremental:** every few minutes, ask the source for changes since the stored cursor (Gmail API: `users.history.list` from the `historyId`). If the cursor has expired (`mailsrc.ErrCursorExpired`; Gmail answers 404), fall back to a backfill from the group start dates.
 - **Membership changes:** when a group's members change, re-match the stored messages and backfill the new members.
-- Rate limits are retried with exponential backoff (this already exists in `internal/gmailsrc/retry.go`).
+- Rate limits are retried with exponential backoff inside each source (Gmail API: `internal/gmailsrc/retry.go`). A source whose credentials stop working returns `mailsrc.ErrReauth`, and the account is marked "reconnect".
+- Threads currently come from the source's native thread IDs (Gmail's `threadId`). Threading from `Message-ID`, `In-Reply-To` and `References` for sources without them is issue 0032.
 
 ### Thread status (per thread, per group)
 A thread's state is computed from its messages in time order:
@@ -59,7 +65,7 @@ A thread's state is computed from its messages in time order:
 - **`done`:** anything else.
 - **`dismissed`:** the thread is marked "no reply needed", either by you in the web UI or by an agent. A new incoming message that would make it `needs_reply` clears the dismissal.
 
-"Your reply" means any message with the `SENT` label in that account, which covers Gmail send-as aliases.
+"Your reply" means any message the source marked `from_me` (Gmail's `SENT` label; for IMAP, the Sent mailbox), which covers send-as aliases. "You" as a recipient means the account's address or any of its stored aliases.
 
 ### Deadlines
 - Set per group, in **business days** (e.g. 1).
@@ -106,7 +112,8 @@ cmd/mailbroker/          serve, mcp (stdio), version; the optional config file
 internal/app/            assembles store, sync, admin and agent API on two loopback ports
 internal/store/          SQLCipher database, migrations, queries
 internal/secrets/        Keychain access
-internal/gmailsrc/       OAuth, Gmail client, query builder, history
+internal/mailsrc/        provider-neutral mail source interface that sync reads accounts through
+internal/gmailsrc/       OAuth, Gmail client, query builder, history; the Gmail API mailsrc.Source
 internal/mimetext/       MIME → plain text, quote trimming, attachments
 internal/model/          groups, matching, thread status classifier
 internal/bizdays/        business-day math

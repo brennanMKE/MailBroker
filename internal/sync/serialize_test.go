@@ -8,17 +8,15 @@ import (
 	"testing"
 	"time"
 
-	gmail "google.golang.org/api/gmail/v1"
-
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
-// overlapClient wraps a Client and records whether two Gmail calls were
+// overlapClient wraps a Source and records whether two source calls were
 // ever in flight at once. Each call sleeps briefly so overlapping sync work
 // would be caught.
 type overlapClient struct {
-	gmailsrc.Client
+	mailsrc.Source
 	inflight atomic.Int32
 	overlap  atomic.Bool
 	calls    atomic.Int32
@@ -33,51 +31,46 @@ func (c *overlapClient) enter() func() {
 	return func() { c.inflight.Add(-1) }
 }
 
-func (c *overlapClient) Search(ctx context.Context, q string) ([]string, error) {
+func (c *overlapClient) Search(ctx context.Context, q mailsrc.Query) ([]mailsrc.Ref, error) {
 	defer c.enter()()
-	return c.Client.Search(ctx, q)
+	return c.Source.Search(ctx, q)
 }
 
-func (c *overlapClient) SearchThreads(ctx context.Context, q string) ([]string, error) {
+func (c *overlapClient) Thread(ctx context.Context, id string) ([]mailsrc.Message, error) {
 	defer c.enter()()
-	return c.Client.SearchThreads(ctx, q)
+	return c.Source.Thread(ctx, id)
 }
 
-func (c *overlapClient) GetThreadMetadata(ctx context.Context, id string) (*gmail.Thread, error) {
+func (c *overlapClient) Message(ctx context.Context, id string) (mailsrc.Message, error) {
 	defer c.enter()()
-	return c.Client.GetThreadMetadata(ctx, id)
+	return c.Source.Message(ctx, id)
 }
 
-func (c *overlapClient) GetFull(ctx context.Context, id string) (*gmail.Message, error) {
+func (c *overlapClient) Changes(ctx context.Context, cursor string) (mailsrc.Changes, error) {
 	defer c.enter()()
-	return c.Client.GetFull(ctx, id)
+	return c.Source.Changes(ctx, cursor)
 }
 
-func (c *overlapClient) History(ctx context.Context, start uint64) (*gmailsrc.HistoryChanges, uint64, error) {
+func (c *overlapClient) Profile(ctx context.Context) (mailsrc.Profile, error) {
 	defer c.enter()()
-	return c.Client.History(ctx, start)
+	return c.Source.Profile(ctx)
 }
 
-func (c *overlapClient) Profile(ctx context.Context) (*gmail.Profile, error) {
+func (c *overlapClient) Aliases(ctx context.Context) ([]string, error) {
 	defer c.enter()()
-	return c.Client.Profile(ctx)
-}
-
-func (c *overlapClient) ListSendAs(ctx context.Context) ([]*gmail.SendAs, error) {
-	defer c.enter()()
-	return c.Client.ListSendAs(ctx)
+	return c.Source.Aliases(ctx)
 }
 
 // TestSyncWorkIsSerialized runs the background pass (Incremental), group
 // saves (EditGroup + ProcessGroupChanges, which backfill added members) and
 // explicit backfills at the same time against one account. The Syncer's
-// lock must keep their Gmail work from overlapping. The fake mailbox is not
+// lock must keep their source work from overlapping. The fake mailbox is not
 // safe for concurrent use, so under -race any overlap is also a data race.
 func TestSyncWorkIsSerialized(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
-	oc := &overlapClient{Client: hf}
-	e.sy.Client = func(context.Context, store.Account) (gmailsrc.Client, error) { return oc, nil }
+	oc := &overlapClient{Source: hf}
+	e.sy.Source = func(context.Context, store.Account) (mailsrc.Source, error) { return oc, nil }
 
 	const rounds = 8
 	errs := make(chan error, 3*rounds)
@@ -126,10 +119,10 @@ func TestSyncWorkIsSerialized(t *testing.T) {
 		t.Error(err)
 	}
 	if oc.calls.Load() == 0 {
-		t.Fatal("no Gmail calls were made")
+		t.Fatal("no source calls were made")
 	}
 	if oc.overlap.Load() {
-		t.Fatal("sync work overlapped: two Gmail calls were in flight at once")
+		t.Fatal("sync work overlapped: two source calls were in flight at once")
 	}
 	if left, err := e.st.PendingGroupChanges(ctx); err != nil || len(left) != 0 {
 		t.Fatalf("queue after processing = %+v, %v", left, err)

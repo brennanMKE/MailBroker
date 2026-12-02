@@ -2,20 +2,20 @@ package sync
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"net/http"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	gmail "google.golang.org/api/gmail/v1"
-	"google.golang.org/api/googleapi"
-
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mimetext"
 )
 
-// fakeMsg describes one message in the fake mailbox.
+// fakeMsg describes one message in the fake mailbox. The labels mimic a
+// provider's: "SENT" makes the message FromMe and "DRAFT" a draft, the way
+// a real source decides those flags; sync itself only sees the flags.
 type fakeMsg struct {
 	id, thread         string
 	from, to, cc       string
@@ -27,52 +27,54 @@ type fakeMsg struct {
 	attachmentSize     int64
 }
 
-// fakeGmail is a gmailsrc.Client over an in-memory mailbox. Its search is
-// deliberately coarse, like Gmail's: a term matches when it is a substring
-// of From, To or Cc, so the bare domain term "client.com" also hits
-// "notclient.com" and sync must filter locally.
-type fakeGmail struct {
-	msgs      []fakeMsg
-	historyID uint64
+// fakeSource is a mailsrc.Source over an in-memory mailbox. Its search is
+// deliberately coarse, like a provider's: a term matches when it is a
+// substring of From, To or Cc, so the bare domain term "client.com" also
+// hits "notclient.com" and sync must filter locally.
+type fakeSource struct {
+	msgs   []fakeMsg
+	cursor uint64 // what Profile reports
 
-	queries      []string
+	searches     []mailsrc.Query
+	queries      []string // searches, formatted by queryString
 	metaCalls    map[string]int
 	fullCalls    map[string]int
 	profileCalls int
 	failFull     map[string]error // returned once, then cleared
 
-	aliases     []string // accepted send-as aliases besides me@mine.com
-	sendAsErr   error    // returned by ListSendAs when set
-	sendAsCalls int
+	aliases     []string // aliases besides me@mine.com
+	aliasesErr  error    // returned by Aliases when set
+	aliasesCall int
 }
 
-var _ gmailsrc.Client = (*fakeGmail)(nil)
+var _ mailsrc.Source = (*fakeSource)(nil)
 
-func newFake(msgs ...fakeMsg) *fakeGmail {
-	return &fakeGmail{msgs: msgs, historyID: 4242,
+func newFake(msgs ...fakeMsg) *fakeSource {
+	return &fakeSource{msgs: msgs, cursor: 4242,
 		metaCalls: map[string]int{}, fullCalls: map[string]int{}, failFull: map[string]error{}}
 }
 
-func (f *fakeGmail) Search(ctx context.Context, q string) ([]string, error) {
-	return nil, errors.New("fake: Search not used by backfill")
+// queryString formats a search for substring assertions:
+// "addresses:[a b] domains:[d] after:<unix seconds>".
+func queryString(q mailsrc.Query) string {
+	return fmt.Sprintf("addresses:%v domains:%v after:%d", q.Addresses, q.Domains, q.Since.Unix())
 }
 
-func (f *fakeGmail) SearchThreads(ctx context.Context, q string) ([]string, error) {
-	f.queries = append(f.queries, q)
-	terms, after := parseQuery(q)
-	var out []string
-	seen := map[string]bool{}
-	// Newest first, as Gmail lists threads.
+func (f *fakeSource) Search(ctx context.Context, q mailsrc.Query) ([]mailsrc.Ref, error) {
+	f.searches = append(f.searches, q)
+	f.queries = append(f.queries, queryString(q))
+	terms := append(slices.Clone(q.Addresses), q.Domains...)
+	var out []mailsrc.Ref
+	// Newest first, as providers list mail.
 	for i := len(f.msgs) - 1; i >= 0; i-- {
 		m := f.msgs[i]
-		if m.date.Unix() < after || seen[m.thread] {
+		if m.date.Before(q.Since) {
 			continue
 		}
 		hay := strings.ToLower(m.from + " " + m.to + " " + m.cc)
 		for _, t := range terms {
-			if strings.Contains(hay, t) {
-				seen[m.thread] = true
-				out = append(out, m.thread)
+			if strings.Contains(hay, strings.ToLower(t)) {
+				out = append(out, mailsrc.Ref{ID: m.id, ThreadID: m.thread})
 				break
 			}
 		}
@@ -80,99 +82,68 @@ func (f *fakeGmail) SearchThreads(ctx context.Context, q string) ([]string, erro
 	return out, nil
 }
 
-// parseQuery reads the from:(...) terms and after: seconds of a BuildQuery
-// query, and checks that to: and cc: carry the same list.
-func parseQuery(q string) ([]string, int64) {
-	body, afterStr, _ := strings.Cut(q, " after:")
-	after, _ := strconv.ParseInt(afterStr, 10, 64)
-	inner := strings.TrimSuffix(strings.TrimPrefix(body, "{from:("), ")}")
-	from, rest, _ := strings.Cut(inner, ") to:(")
-	to, cc, _ := strings.Cut(rest, ") cc:(")
-	if from != to || from != cc {
-		panic("fake: from/to/cc lists differ in " + q)
-	}
-	var terms []string
-	for _, t := range strings.Split(from, " OR ") {
-		terms = append(terms, strings.Trim(t, `"`))
-	}
-	return terms, after
-}
+func notFound() error { return fmt.Errorf("%w: fake", mailsrc.ErrNotFound) }
 
-func notFound() error { return &googleapi.Error{Code: http.StatusNotFound, Message: "not found"} }
-
-func (f *fakeGmail) GetThreadMetadata(ctx context.Context, id string) (*gmail.Thread, error) {
+func (f *fakeSource) Thread(ctx context.Context, id string) ([]mailsrc.Message, error) {
 	f.metaCalls[id]++
-	th := &gmail.Thread{Id: id}
+	var out []mailsrc.Message
 	for _, m := range f.msgs {
 		if m.thread == id {
-			g := f.message(m)
-			g.Payload.Body, g.Payload.Parts = nil, nil
-			th.Messages = append(th.Messages, g)
+			msg := f.message(m)
+			msg.Text, msg.Attachments = "", nil
+			out = append(out, msg)
 		}
 	}
-	if len(th.Messages) == 0 {
+	if len(out) == 0 {
 		return nil, notFound()
 	}
-	return th, nil
+	return out, nil
 }
 
-func (f *fakeGmail) GetFull(ctx context.Context, id string) (*gmail.Message, error) {
+func (f *fakeSource) Message(ctx context.Context, id string) (mailsrc.Message, error) {
 	f.fullCalls[id]++
 	if err := f.failFull[id]; err != nil {
 		delete(f.failFull, id)
-		return nil, err
+		return mailsrc.Message{}, err
 	}
 	for _, m := range f.msgs {
 		if m.id == id {
 			return f.message(m), nil
 		}
 	}
-	return nil, notFound()
+	return mailsrc.Message{}, notFound()
 }
 
-func (f *fakeGmail) History(ctx context.Context, start uint64) (*gmailsrc.HistoryChanges, uint64, error) {
-	return nil, 0, errors.New("fake: History not used by backfill")
+func (f *fakeSource) Changes(ctx context.Context, cursor string) (mailsrc.Changes, error) {
+	return mailsrc.Changes{}, errors.New("fake: Changes not used by backfill")
 }
 
-func (f *fakeGmail) Profile(ctx context.Context) (*gmail.Profile, error) {
+func (f *fakeSource) Profile(ctx context.Context) (mailsrc.Profile, error) {
 	f.profileCalls++
-	return &gmail.Profile{EmailAddress: "me@mine.com", HistoryId: f.historyID}, nil
+	return mailsrc.Profile{Address: "me@mine.com", Cursor: strconv.FormatUint(f.cursor, 10)}, nil
 }
 
-func (f *fakeGmail) ListSendAs(ctx context.Context) ([]*gmail.SendAs, error) {
-	f.sendAsCalls++
-	if f.sendAsErr != nil {
-		return nil, f.sendAsErr
+func (f *fakeSource) Aliases(ctx context.Context) ([]string, error) {
+	f.aliasesCall++
+	if f.aliasesErr != nil {
+		return nil, f.aliasesErr
 	}
-	out := []*gmail.SendAs{{SendAsEmail: "me@mine.com", IsPrimary: true}}
-	for _, a := range f.aliases {
-		out = append(out, &gmail.SendAs{SendAsEmail: a, VerificationStatus: "accepted"})
-	}
-	return out, nil
+	return slices.Clone(f.aliases), nil
 }
 
-func (f *fakeGmail) message(m fakeMsg) *gmail.Message {
-	var hs []*gmail.MessagePartHeader
-	add := func(name, v string) {
-		if v != "" {
-			hs = append(hs, &gmail.MessagePartHeader{Name: name, Value: v})
-		}
+func (f *fakeSource) message(m fakeMsg) mailsrc.Message {
+	out := mailsrc.Message{
+		ID: m.id, ThreadID: m.thread, Date: m.date,
+		FromMe: slices.Contains(m.labels, "SENT"), Draft: slices.Contains(m.labels, "DRAFT"),
+		Labels: slices.Clone(m.labels),
+		From:   m.from, To: m.to, Cc: m.cc, Subject: m.subject,
+		DateHeader: m.date.Format(time.RFC1123Z), MessageID: "<" + m.id + "@fake>",
+		ListUnsubscribe: m.listUnsub, AutoSubmitted: m.autoSub,
+		// A source returns the body with quoted replies trimmed.
+		Text: mimetext.TrimQuotes(m.body),
 	}
-	add("From", m.from)
-	add("To", m.to)
-	add("Cc", m.cc)
-	add("Subject", m.subject)
-	add("Date", m.date.Format(time.RFC1123Z))
-	add("Message-ID", "<"+m.id+"@fake>")
-	add("List-Unsubscribe", m.listUnsub)
-	add("Auto-Submitted", m.autoSub)
-	text := &gmail.MessagePart{MimeType: "text/plain",
-		Body: &gmail.MessagePartBody{Data: base64.URLEncoding.EncodeToString([]byte(m.body))}}
-	payload := &gmail.MessagePart{MimeType: "multipart/mixed", Headers: hs, Parts: []*gmail.MessagePart{text}}
 	if m.attachment != "" {
-		payload.Parts = append(payload.Parts, &gmail.MessagePart{MimeType: "application/pdf", Filename: m.attachment,
-			Body: &gmail.MessagePartBody{AttachmentId: "att-" + m.id, Size: m.attachmentSize}})
+		out.Attachments = []mailsrc.Attachment{{Name: m.attachment, MIMEType: "application/pdf", Size: m.attachmentSize}}
 	}
-	return &gmail.Message{Id: m.id, ThreadId: m.thread, LabelIds: append([]string(nil), m.labels...),
-		InternalDate: m.date.UnixMilli(), Payload: payload}
+	return out
 }

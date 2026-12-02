@@ -350,7 +350,7 @@ func getThread(ctx context.Context, c *Call, in GetThreadIn) (GetThreadOut, erro
 	for _, m := range msgs {
 		mo := MessageOut{
 			MessageID: m.ID, From: m.From, To: m.To, Cc: m.Cc, Subject: m.Subject, Date: m.Date,
-			ReceivedAt: m.InternalDate, FromMe: m.HasLabel("SENT"), Unread: m.HasLabel("UNREAD"),
+			ReceivedAt: m.InternalDate, FromMe: m.FromMe, Unread: m.HasLabel("UNREAD"),
 			Text: m.BodyText, Attachments: []AttachmentInfo{},
 		}
 		for _, a := range m.Attachments {

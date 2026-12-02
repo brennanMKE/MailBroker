@@ -151,7 +151,7 @@ func TestHomeSummaryCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	acct, _ := e.store.GetAccountByEmail(ctx, "me@example.com")
-	if err := e.store.SetHistoryID(ctx, acct.ID, "42"); err != nil {
+	if err := e.store.SetSyncCursor(ctx, acct.ID, "42"); err != nil {
 		t.Fatal(err)
 	}
 	r := e.open().get("/admin/")

@@ -38,7 +38,7 @@ func newOverdueEnv(t *testing.T) *overdueEnv {
 		id, err := st.UpsertThread(ctx, e.Account.ID, gmailID)
 		must(err)
 		_, err = st.UpsertMessage(ctx, store.Message{
-			AccountID: e.Account.ID, ThreadID: id, GmailID: gmailID + "-m1",
+			AccountID: e.Account.ID, ThreadID: id, SourceID: gmailID + "-m1",
 			From: from, To: "me@example.com", Subject: subject, Labels: []string{"INBOX"},
 			InternalDate: arrived, BodyText: body,
 		})

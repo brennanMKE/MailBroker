@@ -281,7 +281,7 @@ func TestEndToEnd(t *testing.T) {
 	if n := h.gmail.count("threads.list"); n == 0 {
 		t.Fatal("backfill never searched Gmail")
 	}
-	if _, err := st.GetThreadByGmailID(ctx, acct.ID, "t-noise"); err == nil {
+	if _, err := st.GetThreadBySourceID(ctx, acct.ID, "t-noise"); err == nil {
 		t.Error("t-noise (notboatyard.com) was stored; it matches no group")
 	}
 

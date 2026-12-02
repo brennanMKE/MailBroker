@@ -128,6 +128,7 @@ var flashMessages = map[string]string{
 }
 
 // gmailThreadURL links to a thread in Gmail's web UI for the given account.
+// The thread's source ID is a Gmail thread ID for Gmail API accounts.
 func gmailThreadURL(account, gmailThreadID string) string {
 	if account == "" || gmailThreadID == "" {
 		return ""
@@ -253,7 +254,7 @@ func (a *Admin) threadPage(w http.ResponseWriter, r *http.Request) {
 		a.pageError(w, "get account", err)
 		return
 	}
-	d := threadData{Thread: t, Account: acct, GmailURL: gmailThreadURL(acct, t.GmailID)}
+	d := threadData{Thread: t, Account: acct, GmailURL: gmailThreadURL(acct, t.SourceID)}
 	groupIDs, err := a.store.ThreadGroupIDs(ctx, id)
 	if err != nil {
 		a.pageError(w, "thread groups", err)
@@ -281,7 +282,7 @@ func (a *Admin) threadPage(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		d.Messages = append(d.Messages, messageView{
 			From: m.From, To: m.To, Cc: m.Cc, Date: m.InternalDate,
-			Sent: m.HasLabel("SENT"), Body: m.BodyText, Attachments: m.Attachments,
+			Sent: m.FromMe, Body: m.BodyText, Attachments: m.Attachments,
 		})
 	}
 	title := t.Subject
@@ -479,7 +480,7 @@ func (rb *rowBuilder) row(ctx context.Context, ts store.ThreadStatus) (threadRow
 	row := threadRow{
 		ThreadID: ts.ThreadID, GroupID: ts.GroupID, GroupName: gname,
 		Subject: t.Subject, Participants: participants(msgs, acct), LastMessage: t.LastMessageAt,
-		Status: ts.Status, StatusLabel: statusLabels[ts.Status], GmailURL: gmailThreadURL(acct, t.GmailID),
+		Status: ts.Status, StatusLabel: statusLabels[ts.Status], GmailURL: gmailThreadURL(acct, t.SourceID),
 	}
 	if row.StatusLabel == "" {
 		row.StatusLabel = string(ts.Status)
@@ -525,7 +526,7 @@ func participants(msgs []store.Message, me string) string {
 		}
 	}
 	for _, m := range msgs {
-		if !m.HasLabel("SENT") {
+		if !m.FromMe {
 			add(m.From)
 		}
 	}

@@ -91,11 +91,8 @@ func (f *statusFixture) add(thread int64, from, to string, at time.Time) {
 	f.t.Helper()
 	f.msgN++
 	m := store.Message{
-		AccountID: f.account, GmailID: fmt.Sprintf("m%d", f.msgN), ThreadID: thread,
-		From: from, To: to, Subject: "Hull", InternalDate: at, Labels: []string{"INBOX"},
-	}
-	if from == statusMe {
-		m.Labels = []string{"SENT"}
+		AccountID: f.account, SourceID: fmt.Sprintf("m%d", f.msgN), ThreadID: thread,
+		From: from, To: to, Subject: "Hull", InternalDate: at, FromMe: from == statusMe,
 	}
 	if _, err := f.st.UpsertMessage(f.ctx, m); err != nil {
 		f.t.Fatal(err)

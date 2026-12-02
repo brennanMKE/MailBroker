@@ -5,48 +5,56 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
-// histStep is one scripted answer to History.
+// histStep is one scripted answer to Changes. The fake's cursors are
+// numbers, like Gmail history IDs; sync treats them as opaque strings.
 type histStep struct {
-	changes *gmailsrc.HistoryChanges
+	changes *mailsrc.Changes
 	newID   uint64
 	err     error
 }
 
-// histFake adds a scripted History to the fake mailbox. Each History call
+// histFake adds scripted Changes to the fake mailbox. Each Changes call
 // takes the next step; with no steps left it reports no changes.
 type histFake struct {
-	*fakeGmail
+	*fakeSource
 	steps  []histStep
-	starts []uint64 // start IDs History was called with
+	starts []uint64 // cursors Changes was called with
 }
 
-func (f *histFake) History(ctx context.Context, start uint64) (*gmailsrc.HistoryChanges, uint64, error) {
+func (f *histFake) Changes(ctx context.Context, cursor string) (mailsrc.Changes, error) {
+	start, err := strconv.ParseUint(cursor, 10, 64)
+	if err != nil {
+		return mailsrc.Changes{}, fmt.Errorf("fake: cursor %q: %w", cursor, err)
+	}
 	f.starts = append(f.starts, start)
 	if len(f.steps) == 0 {
-		return &gmailsrc.HistoryChanges{}, start, nil
+		return mailsrc.Changes{Cursor: cursor}, nil
 	}
 	s := f.steps[0]
 	f.steps = f.steps[1:]
 	if s.err != nil {
-		return nil, 0, s.err
+		return mailsrc.Changes{}, s.err
 	}
-	return s.changes, s.newID, nil
+	out := *s.changes
+	out.Cursor = strconv.FormatUint(s.newID, 10)
+	return out, nil
 }
 
-// incSetup is setup plus a completed backfill (history ID 4242) and a
-// History-capable fake.
+// incSetup is setup plus a completed backfill (cursor 4242) and a
+// Changes-capable fake.
 func incSetup(t *testing.T) (*env, *histFake) {
 	t.Helper()
 	e := setup(t)
-	hf := &histFake{fakeGmail: e.fake}
-	e.sy.Client = func(context.Context, store.Account) (gmailsrc.Client, error) { return hf, nil }
+	hf := &histFake{fakeSource: e.fake}
+	e.sy.Source = func(context.Context, store.Account) (mailsrc.Source, error) { return hf, nil }
 	if _, err := e.sy.Backfill(context.Background(), e.acct, e.group); err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +62,13 @@ func incSetup(t *testing.T) (*env, *histFake) {
 	return e, hf
 }
 
-func (e *env) historyID(t *testing.T) string {
+func (e *env) cursor(t *testing.T) string {
 	t.Helper()
 	s, err := e.st.GetSyncState(context.Background(), e.acct.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s.HistoryID
+	return s.Cursor
 }
 
 func (e *env) stored(t *testing.T, gmailID string) bool {
@@ -87,7 +95,7 @@ func (f *histFake) remove(id string) {
 func TestIncrementalAppliesHistory(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
-	if got := e.historyID(t); got != "4242" {
+	if got := e.cursor(t); got != "4242" {
 		t.Fatalf("history ID after backfill = %q", got)
 	}
 
@@ -111,29 +119,29 @@ func TestIncrementalAppliesHistory(t *testing.T) {
 	hf.setLabels("m1b", "INBOX")           // read
 	hf.setLabels("m5", "INBOX", "STARRED") // label change on unstored mail
 	hf.remove("m3")
-	hf.steps = []histStep{{newID: 5000, changes: &gmailsrc.HistoryChanges{
-		Added:         []string{"m8b", "m9", "m10", "m11", "gone"},
-		Deleted:       []string{"m3", "m4"},
-		LabelsChanged: []string{"m1b", "m5"},
+	hf.steps = []histStep{{newID: 5000, changes: &mailsrc.Changes{
+		Added:   []string{"m8b", "m9", "m10", "m11", "gone"},
+		Deleted: []string{"m3", "m4"},
+		Changed: []string{"m1b", "m5"},
 	}}}
 
 	res, err := e.sy.Incremental(ctx, e.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.FullResync || res.HistoryID != 5000 {
+	if res.FullResync || res.Cursor != "5000" {
 		t.Fatalf("res = %+v", res)
 	}
 	if hf.starts[0] != 4242 {
 		t.Errorf("History started at %d, want 4242", hf.starts[0])
 	}
-	if got := e.historyID(t); got != "5000" {
+	if got := e.cursor(t); got != "5000" {
 		t.Errorf("stored history ID = %q, want 5000", got)
 	}
 
 	// messagesAdded
 	t8 := e.messages(t, "t8")
-	if len(t8) != 2 || t8[0].GmailID != "m8a" || t8[1].GmailID != "m8b" {
+	if len(t8) != 2 || t8[0].SourceID != "m8a" || t8[1].SourceID != "m8b" {
 		t.Fatalf("t8 messages = %+v", t8)
 	}
 	if !e.stored(t, "m9") {
@@ -150,7 +158,7 @@ func TestIncrementalAppliesHistory(t *testing.T) {
 	}
 
 	// labelsAdded/labelsRemoved
-	m1b, err := e.st.GetMessageByGmailID(ctx, e.acct.ID, "m1b")
+	m1b, err := e.st.GetMessageBySourceID(ctx, e.acct.ID, "m1b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +171,8 @@ func TestIncrementalAppliesHistory(t *testing.T) {
 		t.Error("m3 was not deleted")
 	}
 
-	if res.Added != 3 || res.Deleted != 1 || res.LabelsUpdated != 1 {
-		t.Errorf("counts: added %d deleted %d labels %d, want 3 1 1", res.Added, res.Deleted, res.LabelsUpdated)
+	if res.Added != 3 || res.Deleted != 1 || res.FlagsUpdated != 1 {
+		t.Errorf("counts: added %d deleted %d flags %d, want 3 1 1", res.Added, res.Deleted, res.FlagsUpdated)
 	}
 	want := e.threadIDs(t, "t1", "t8")
 	th3, _ := e.thread(t, "t3")
@@ -186,25 +194,25 @@ func TestIncrementalAppliesHistory(t *testing.T) {
 	}
 }
 
-func TestIncrementalFailedPassKeepsHistoryID(t *testing.T) {
+func TestIncrementalFailedPassKeepsCursor(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
 	hf.msgs = append(hf.msgs, fakeMsg{id: "m8", thread: "t8", from: "bob@shipyard.org", to: "me@mine.com",
 		subject: "New", body: "New.", labels: []string{"INBOX"}, date: day(2026, 10, 1, 9)})
 	hf.failFull["m8"] = errors.New("boom")
-	step := histStep{newID: 5000, changes: &gmailsrc.HistoryChanges{Added: []string{"m8"}}}
+	step := histStep{newID: 5000, changes: &mailsrc.Changes{Added: []string{"m8"}}}
 	hf.steps = []histStep{step, step}
 	if _, err := e.sy.Incremental(ctx, e.acct); err == nil {
 		t.Fatal("want error")
 	}
-	if got := e.historyID(t); got != "4242" {
+	if got := e.cursor(t); got != "4242" {
 		t.Fatalf("history ID after failed pass = %q, want 4242", got)
 	}
 	if _, err := e.sy.Incremental(ctx, e.acct); err != nil {
 		t.Fatal(err)
 	}
-	if !e.stored(t, "m8") || e.historyID(t) != "5000" || hf.starts[1] != 4242 {
-		t.Errorf("retry: stored %v, history %q, starts %v", e.stored(t, "m8"), e.historyID(t), hf.starts)
+	if !e.stored(t, "m8") || e.cursor(t) != "5000" || hf.starts[1] != 4242 {
+		t.Errorf("retry: stored %v, history %q, starts %v", e.stored(t, "m8"), e.cursor(t), hf.starts)
 	}
 }
 
@@ -212,17 +220,17 @@ func TestIncrementalExpiredHistoryRunsFullBackfill(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
 	searches := len(hf.queries)
-	hf.historyID = 6000
+	hf.cursor = 6000
 	hf.msgs = append(hf.msgs, fakeMsg{id: "m8", thread: "t8", from: "bob@shipyard.org", to: "me@mine.com",
 		subject: "Missed", body: "Sent while history was lost.", labels: []string{"INBOX"},
 		date: day(2026, 10, 1, 9)})
-	hf.steps = []histStep{{err: fmt.Errorf("%w (start 4242): 404", gmailsrc.ErrHistoryExpired)}}
+	hf.steps = []histStep{{err: fmt.Errorf("%w (start 4242): 404", mailsrc.ErrCursorExpired)}}
 
 	res, err := e.sy.Incremental(ctx, e.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.FullResync || res.HistoryID != 6000 {
+	if !res.FullResync || res.Cursor != "6000" {
 		t.Fatalf("res = %+v", res)
 	}
 	if len(hf.queries) != searches+1 {
@@ -232,7 +240,7 @@ func TestIncrementalExpiredHistoryRunsFullBackfill(t *testing.T) {
 	if !e.stored(t, "m8") {
 		t.Error("m8 was not stored by the fallback backfill")
 	}
-	if got := e.historyID(t); got != "6000" {
+	if got := e.cursor(t); got != "6000" {
 		t.Errorf("history ID = %q, want 6000 (overwritten after the backfill)", got)
 	}
 	want := e.threadIDs(t, "t1", "t2", "t3", "t8")
@@ -248,17 +256,17 @@ func TestIncrementalExpiredHistoryRunsFullBackfill(t *testing.T) {
 	}
 }
 
-func TestIncrementalWithoutHistoryIDBackfills(t *testing.T) {
+func TestIncrementalWithoutCursorBackfills(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t)
-	hf := &histFake{fakeGmail: e.fake}
-	e.sy.Client = func(context.Context, store.Account) (gmailsrc.Client, error) { return hf, nil }
+	hf := &histFake{fakeSource: e.fake}
+	e.sy.Source = func(context.Context, store.Account) (mailsrc.Source, error) { return hf, nil }
 	res, err := e.sy.Incremental(ctx, e.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.FullResync || len(hf.starts) != 0 || e.historyID(t) != "4242" {
-		t.Errorf("res %+v, History calls %v, history ID %q", res, hf.starts, e.historyID(t))
+	if !res.FullResync || len(hf.starts) != 0 || e.cursor(t) != "4242" {
+		t.Errorf("res %+v, History calls %v, history ID %q", res, hf.starts, e.cursor(t))
 	}
 	if !e.stored(t, "m1b") {
 		t.Error("backfill did not run")
@@ -268,9 +276,9 @@ func TestIncrementalWithoutHistoryIDBackfills(t *testing.T) {
 func TestIncrementalReauthMarksAccount(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
-	hf.steps = []histStep{{err: fmt.Errorf("%w (oauth2: invalid_grant)", gmailsrc.ErrReauth)}}
+	hf.steps = []histStep{{err: fmt.Errorf("%w (oauth2: invalid_grant)", mailsrc.ErrReauth)}}
 	_, err := e.sy.Incremental(ctx, e.acct)
-	if !errors.Is(err, gmailsrc.ErrReauth) {
+	if !errors.Is(err, mailsrc.ErrReauth) {
 		t.Fatalf("err = %v, want ErrReauth", err)
 	}
 	a, err := e.st.GetAccount(ctx, e.acct.ID)
@@ -280,8 +288,8 @@ func TestIncrementalReauthMarksAccount(t *testing.T) {
 	if a.State != store.AccountNeedsReconnect || a.LastError == "" {
 		t.Errorf("account = %+v, want needs_reconnect with an error", a)
 	}
-	if e.historyID(t) != "4242" {
-		t.Errorf("history ID changed to %q", e.historyID(t))
+	if e.cursor(t) != "4242" {
+		t.Errorf("history ID changed to %q", e.cursor(t))
 	}
 }
 
@@ -346,7 +354,7 @@ func TestRunnerRecomputesStatusEachPass(t *testing.T) {
 
 	hf.msgs = append(hf.msgs, fakeMsg{id: "m8", thread: "t8", from: "Bob <bob@shipyard.org>", to: "me@mine.com",
 		subject: "Question", body: "Can you call?", labels: []string{"INBOX"}, date: day(2026, 10, 1, 9)})
-	hf.steps = []histStep{{newID: 5000, changes: &gmailsrc.HistoryChanges{Added: []string{"m8"}}}}
+	hf.steps = []histStep{{newID: 5000, changes: &mailsrc.Changes{Added: []string{"m8"}}}}
 	mt.c <- time.Now()
 	if p := waitPass(t, passes); p.err != nil || len(p.res.ThreadIDs) != 1 {
 		t.Fatalf("second pass = %+v", p)
@@ -383,12 +391,12 @@ func TestRunnerUsesConfiguredInterval(t *testing.T) {
 func TestRunnerPausesOnReauth(t *testing.T) {
 	ctx := context.Background()
 	e, hf := incSetup(t)
-	hf.steps = []histStep{{err: fmt.Errorf("%w (invalid_grant)", gmailsrc.ErrReauth)}}
+	hf.steps = []histStep{{err: fmt.Errorf("%w (invalid_grant)", mailsrc.ErrReauth)}}
 	r, _, passes := incRunner(e, 0)
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if p := waitPass(t, passes); !errors.Is(p.err, gmailsrc.ErrReauth) {
+	if p := waitPass(t, passes); !errors.Is(p.err, mailsrc.ErrReauth) {
 		t.Fatalf("pass err = %v", p.err)
 	}
 	r.Stop() // returns once the loop has exited on its own
@@ -447,15 +455,15 @@ func TestIncrementalRefreshesAliasesAndRecomputes(t *testing.T) {
 	e.fake.msgs = append(e.fake.msgs, fakeMsg{id: "m12", thread: "t12", from: "Amy <amy@client.com>",
 		to: "me@alias.com", subject: "To the alias", body: "Please reply.", labels: []string{"INBOX"},
 		date: day(2026, 9, 10, 9)})
-	hf := &histFake{fakeGmail: e.fake}
-	e.sy.Client = func(context.Context, store.Account) (gmailsrc.Client, error) { return hf, nil }
+	hf := &histFake{fakeSource: e.fake}
+	e.sy.Source = func(context.Context, store.Account) (mailsrc.Source, error) { return hf, nil }
 	e.sy.OnThreadsChanged = func(ctx context.Context, ids []int64) error {
 		e.hook = append(e.hook, ids)
 		return RecomputeStatus(ctx, e.st, ids)
 	}
 	// The alias lookup fails during the backfill, so the aliases are
 	// never fetched and are stale on the first incremental pass.
-	e.fake.sendAsErr = errors.New("temporary failure")
+	e.fake.aliasesErr = errors.New("temporary failure")
 	if _, err := e.sy.Backfill(ctx, e.acct, e.group); err != nil {
 		t.Fatal(err)
 	}
@@ -467,15 +475,15 @@ func TestIncrementalRefreshesAliasesAndRecomputes(t *testing.T) {
 		t.Fatalf("t12 before alias refresh = %q, want done", ts.Status)
 	}
 	e.hook = nil
-	e.fake.sendAsErr = nil
+	e.fake.aliasesErr = nil
 	e.fake.aliases = []string{"me@alias.com"}
 
 	res, err := e.sy.Incremental(ctx, e.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.fake.sendAsCalls != 2 {
-		t.Errorf("ListSendAs calls = %d, want 2", e.fake.sendAsCalls)
+	if e.fake.aliasesCall != 2 {
+		t.Errorf("Aliases calls = %d, want 2", e.fake.aliasesCall)
 	}
 	want := e.threadIDs(t, "t1", "t2", "t3", "t12")
 	if !res.AliasesChanged || !slices.Equal(sorted(res.ThreadIDs), want) {
@@ -494,7 +502,7 @@ func TestIncrementalRefreshesAliasesAndRecomputes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.fake.sendAsCalls != 2 || res.AliasesChanged || len(res.ThreadIDs) != 0 {
-		t.Errorf("second pass: ListSendAs calls %d, res %+v", e.fake.sendAsCalls, res)
+	if e.fake.aliasesCall != 2 || res.AliasesChanged || len(res.ThreadIDs) != 0 {
+		t.Errorf("second pass: Aliases calls %d, res %+v", e.fake.aliasesCall, res)
 	}
 }

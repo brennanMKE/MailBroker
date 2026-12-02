@@ -72,7 +72,7 @@ func TestFileIsEncrypted(t *testing.T) {
 	s, path, _ := openTest(t)
 	acct, _ := s.CreateAccount(ctx, "me@example.com")
 	thread, _ := s.UpsertThread(ctx, acct.ID, "t1")
-	if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, GmailID: "m1", ThreadID: thread,
+	if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, SourceID: "m1", ThreadID: thread,
 		Subject: "plaintextmarker", BodyText: "plaintextmarker body", InternalDate: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestMessagesThreadsAttachmentsRoundTrip(t *testing.T) {
 	}
 	t0 := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	first := Message{
-		AccountID: acct.ID, GmailID: "m1", ThreadID: tid,
+		AccountID: acct.ID, SourceID: "m1", ThreadID: tid,
 		From: "Captain <captain@boats.com>", To: "me@example.com", Cc: "crew@boats.com",
 		Subject: "Hull survey", Date: "Mon, 2 Nov 2026 09:00:00 +0000", MessageIDHeader: "<a@boats.com>",
 		ListUnsubscribe: "", AutoSubmitted: "no", Labels: []string{"INBOX", "UNREAD"},
@@ -228,8 +228,8 @@ func TestMessagesThreadsAttachmentsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := Message{AccountID: acct.ID, GmailID: "m2", ThreadID: tid, From: "me@example.com",
-		To: "captain@boats.com", Subject: "Re: Hull survey", Labels: []string{"SENT"},
+	reply := Message{AccountID: acct.ID, SourceID: "m2", ThreadID: tid, From: "me@example.com",
+		To: "captain@boats.com", Subject: "Re: Hull survey", FromMe: true, Labels: []string{"SENT"},
 		InternalDate: t0.Add(2 * time.Hour), BodyText: "Thanks!"}
 	if _, err := s.UpsertMessage(ctx, reply); err != nil {
 		t.Fatal(err)
@@ -243,12 +243,12 @@ func TestMessagesThreadsAttachmentsRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, first) {
 		t.Fatalf("GetMessage =\n%+v\nwant\n%+v", got, first)
 	}
-	if byGmail, _ := s.GetMessageByGmailID(ctx, acct.ID, "m1"); byGmail.ID != id1 {
-		t.Fatalf("GetMessageByGmailID id = %d", byGmail.ID)
+	if byGmail, _ := s.GetMessageBySourceID(ctx, acct.ID, "m1"); byGmail.ID != id1 {
+		t.Fatalf("GetMessageBySourceID id = %d", byGmail.ID)
 	}
 
 	th, _ := s.GetThread(ctx, tid)
-	if th.Subject != "Hull survey" || !th.LastMessageAt.Equal(t0.Add(2*time.Hour)) || th.GmailID != "thread-1" {
+	if th.Subject != "Hull survey" || !th.LastMessageAt.Equal(t0.Add(2*time.Hour)) || th.SourceID != "thread-1" {
 		t.Fatalf("thread = %+v", th)
 	}
 
@@ -259,21 +259,31 @@ func TestMessagesThreadsAttachmentsRoundTrip(t *testing.T) {
 		t.Fatalf("upsert changed id %d -> %d", id1, id)
 	}
 	msgs, err := s.ListThreadMessages(ctx, tid)
-	if err != nil || len(msgs) != 2 || msgs[0].GmailID != "m1" || msgs[1].GmailID != "m2" {
+	if err != nil || len(msgs) != 2 || msgs[0].SourceID != "m1" || msgs[1].SourceID != "m2" {
 		t.Fatalf("ListThreadMessages = %+v, %v", msgs, err)
 	}
 	if msgs[0].BodyText != "Moved to Friday." || len(msgs[0].Attachments) != 0 {
 		t.Fatalf("after re-upsert = %+v", msgs[0])
 	}
-	if !msgs[1].HasLabel("SENT") {
-		t.Fatal("reply lost SENT label")
+	if !msgs[1].FromMe || msgs[1].Draft || !msgs[1].HasLabel("SENT") || msgs[0].FromMe {
+		t.Fatalf("reply lost from_me or its label: %+v", msgs[1])
 	}
 
-	if err := s.UpdateMessageLabels(ctx, acct.ID, "m1", []string{"INBOX"}); err != nil {
+	flags := MessageFlags{FromMe: true, Draft: true, Labels: []string{"DRAFT"}}
+	if err := s.UpdateMessageFlags(ctx, acct.ID, "m1", flags); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := s.GetMessage(ctx, id1); !reflect.DeepEqual(m.Labels, []string{"INBOX"}) {
-		t.Fatalf("labels = %v", m.Labels)
+	if m, _ := s.GetMessage(ctx, id1); !m.FromMe || !m.Draft || !reflect.DeepEqual(m.Labels, []string{"DRAFT"}) {
+		t.Fatalf("after UpdateMessageFlags = %+v", m)
+	}
+	if err := s.UpdateMessageFlags(ctx, acct.ID, "m1", MessageFlags{Labels: []string{"INBOX"}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.GetMessage(ctx, id1); m.FromMe || m.Draft || !reflect.DeepEqual(m.Labels, []string{"INBOX"}) {
+		t.Fatalf("after clearing flags = %+v", m)
+	}
+	if err := s.UpdateMessageFlags(ctx, acct.ID, "nope", MessageFlags{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateMessageFlags(unknown) = %v, want ErrNotFound", err)
 	}
 
 	if ok, _ := s.HasMessage(ctx, acct.ID, "m2"); !ok {
@@ -445,9 +455,9 @@ func TestSettingsHolidaysSyncAuditRoundTrip(t *testing.T) {
 	if _, err := s.GetSyncState(ctx, acct.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unset sync state err = %v", err)
 	}
-	s.SetHistoryID(ctx, acct.ID, "100")
-	s.SetHistoryID(ctx, acct.ID, "250")
-	if st, err := s.GetSyncState(ctx, acct.ID); err != nil || st.HistoryID != "250" {
+	s.SetSyncCursor(ctx, acct.ID, "100")
+	s.SetSyncCursor(ctx, acct.ID, "250")
+	if st, err := s.GetSyncState(ctx, acct.ID); err != nil || st.Cursor != "250" {
 		t.Fatalf("sync state = %+v, %v", st, err)
 	}
 
@@ -483,7 +493,7 @@ func TestFTSSearch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, GmailID: gmailID, ThreadID: tid,
+		if _, err := s.UpsertMessage(ctx, Message{AccountID: acct.ID, SourceID: gmailID, ThreadID: tid,
 			Subject: subject, BodyText: body, InternalDate: at}); err != nil {
 			t.Fatal(err)
 		}
@@ -523,7 +533,7 @@ func TestFTSSearch(t *testing.T) {
 	}
 
 	// The index follows updates and deletes.
-	s.UpsertMessage(ctx, Message{AccountID: acct.ID, GmailID: "bm1", ThreadID: boatThread,
+	s.UpsertMessage(ctx, Message{AccountID: acct.ID, SourceID: "bm1", ThreadID: boatThread,
 		Subject: "Hull survey", BodyText: "Rescheduled: rudder inspection.", InternalDate: t0})
 	if hits, _ := s.Search(ctx, "keel", AllGroups, 0); len(hits) != 0 {
 		t.Fatalf("stale FTS row after update: %+v", hits)
