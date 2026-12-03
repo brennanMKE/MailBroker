@@ -172,7 +172,7 @@ func TestOverdueScoping(t *testing.T) {
 	cs := e.session(t, tokBoat)
 	for _, g := range []string{"Taxes", "No Such Group"} {
 		res := callTool(t, cs, "overdue", map[string]any{"group": g}, nil)
-		if !res.IsError || !strings.Contains(resultText(res), "not found") {
+		if !res.IsError || resultText(res) != groupNotFoundText(g, "Boat Project") {
 			t.Errorf("boat key group=%q: IsError=%v %q, want not found", g, res.IsError, resultText(res))
 		}
 	}

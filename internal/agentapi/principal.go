@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,8 +59,44 @@ func VisibleGroups(ctx context.Context, st *store.Store, p Principal) ([]store.G
 	return st.ListGroups(ctx, slices.Clone(p.GroupIDs))
 }
 
+// GroupNotFoundError is a group argument that names no group the key can see
+// (#0044). It lists the groups the key can see, so an agent tells the user
+// instead of substituting another group, and reads the same whether the group
+// exists outside the scope or not at all. It matches ErrNotFound (REST 404).
+type GroupNotFoundError struct {
+	Ref     string   // the group argument as given
+	Visible []string // names of the groups the key can see
+}
+
+func (e *GroupNotFoundError) Error() string {
+	msg := fmt.Sprintf("no group %q for this key; ", e.Ref)
+	if len(e.Visible) == 0 {
+		msg += "it can see no groups"
+	} else {
+		msg += "it can see: " + strings.Join(e.Visible, ", ")
+	}
+	return msg + ". Don't answer with another group's mail: tell the user this key can't see it. " +
+		"They can add groups to this key on the MailBroker admin's Agent keys page."
+}
+
+// Is makes a GroupNotFoundError match ErrNotFound.
+func (e *GroupNotFoundError) Is(target error) bool { return target == ErrNotFound }
+
+func groupNotFound(ctx context.Context, st *store.Store, p Principal, ref string) error {
+	visible, err := VisibleGroups(ctx, st, p)
+	if err != nil {
+		return err
+	}
+	gerr := &GroupNotFoundError{Ref: ref}
+	for _, g := range visible {
+		gerr.Visible = append(gerr.Visible, g.Name)
+	}
+	return gerr
+}
+
 // ResolveGroup finds a group in p's scope by name (case-insensitive) or by
-// numeric ID. A group outside the scope returns ErrNotFound.
+// numeric ID. A group outside the scope, or missing, returns a
+// *GroupNotFoundError (which matches ErrNotFound).
 func ResolveGroup(ctx context.Context, st *store.Store, p Principal, ref string) (store.Group, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -76,11 +113,11 @@ func ResolveGroup(ctx context.Context, st *store.Store, p Principal, ref string)
 	}
 	// By name (also covers a group named like a number, e.g. "2024").
 	g, err := st.GetGroupByName(ctx, ref)
-	if err != nil {
-		return store.Group{}, mapNotFound(err)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !p.CanSee(g.ID)) {
+		return store.Group{}, groupNotFound(ctx, st, p, ref)
 	}
-	if !p.CanSee(g.ID) {
-		return store.Group{}, ErrNotFound
+	if err != nil {
+		return store.Group{}, err
 	}
 	return g, nil
 }

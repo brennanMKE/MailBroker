@@ -148,7 +148,7 @@ func TestListThreads(t *testing.T) {
 	// A group outside the key's scope looks the same as a missing one.
 	hidden := callTool(t, cs, "list_threads", map[string]any{"group": "Taxes"}, nil)
 	missing := callTool(t, cs, "list_threads", map[string]any{"group": "Nope"}, nil)
-	if !hidden.IsError || resultText(hidden) != resultText(missing) {
+	if !hidden.IsError || resultText(hidden) != groupNotFoundText("Taxes", "Boat Project") || resultText(missing) != groupNotFoundText("Nope", "Boat Project") {
 		t.Errorf("hidden group: %q, missing group: %q", resultText(hidden), resultText(missing))
 	}
 	for _, args := range []map[string]any{{"status": "late"}, {"since": "yesterday"}, {"limit": -1}} {
@@ -281,7 +281,7 @@ func TestSearch(t *testing.T) {
 	cs := e.session(t, tokBoat)
 	hidden := callTool(t, cs, "search", map[string]any{"text": "invoice", "group": "Taxes"}, nil)
 	missing := callTool(t, cs, "search", map[string]any{"text": "invoice", "group": "Nope"}, nil)
-	if !hidden.IsError || resultText(hidden) != resultText(missing) {
+	if !hidden.IsError || resultText(hidden) != groupNotFoundText("Taxes", "Boat Project") || resultText(missing) != groupNotFoundText("Nope", "Boat Project") {
 		t.Errorf("hidden: %q, missing: %q", resultText(hidden), resultText(missing))
 	}
 	if res := callTool(t, cs, "search", map[string]any{"text": "  "}, nil); !res.IsError || !strings.Contains(resultText(res), "text is required") {
@@ -312,7 +312,8 @@ func TestReadToolsREST(t *testing.T) {
 	if code, body := rest(t, srv, http.MethodGet, "/api/threads?status=late", tokBoat, nil); code != http.StatusBadRequest {
 		t.Errorf("bad status: %d %s", code, body)
 	}
-	if code, body := rest(t, srv, http.MethodGet, "/api/threads?group=Taxes", tokBoat, nil); code != http.StatusNotFound {
+	if code, body := rest(t, srv, http.MethodGet, "/api/threads?group=Taxes", tokBoat, nil); code != http.StatusNotFound ||
+		!strings.Contains(string(body), "it can see: Boat Project") {
 		t.Errorf("hidden group: %d %s", code, body)
 	}
 
@@ -343,5 +344,33 @@ func TestReadToolsREST(t *testing.T) {
 			actions = append(actions, l.Action)
 		}
 		t.Errorf("audit actions = %v", actions)
+	}
+}
+
+// TestGroupNotFoundNamesVisibleGroups covers #0044: a group the key can't see
+// gets an error naming the key's own groups (none, for a key with no groups),
+// so the agent tells the user instead of answering about another group.
+func TestGroupNotFoundNamesVisibleGroups(t *testing.T) {
+	e := newTestEnv(t)
+	none := e.session(t, tokNone)
+	res := callTool(t, none, "list_threads", map[string]any{"group": "Small Sharp Tools"}, nil)
+	if want := groupNotFoundText("Small Sharp Tools"); !res.IsError || resultText(res) != want {
+		t.Fatalf("no-group key: %q, want %q", resultText(res), want)
+	}
+	if !strings.Contains(resultText(res), "it can see no groups") || !strings.Contains(resultText(res), "Agent keys page") {
+		t.Errorf("message lacks guidance: %q", resultText(res))
+	}
+	// The descriptions warn that other groups may exist outside the key.
+	tools, err := e.session(t, tokBoat).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		switch tool.Name {
+		case "list_groups", "list_threads", "search", "overdue":
+			if !strings.Contains(tool.Description, "never answer with another group's mail") {
+				t.Errorf("%s description lacks the scope note: %q", tool.Name, tool.Description)
+			}
+		}
 	}
 }

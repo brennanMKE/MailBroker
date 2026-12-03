@@ -330,7 +330,7 @@ func writeError(w http.ResponseWriter, err error) {
 	var ae *ArgError
 	switch {
 	case errors.Is(err, ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.As(err, &ae):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": ae.Msg})
 	default:

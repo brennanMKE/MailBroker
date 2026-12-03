@@ -175,7 +175,7 @@ func TestScopingHidesOtherGroups(t *testing.T) {
 	// Groups outside the scope can't be named, by name or by ID.
 	for _, ref := range []string{"Taxes", "taxes", strconv.FormatInt(e.Tax.ID, 10), "Nope"} {
 		res := callTool(t, cs, "probe_search", map[string]any{"text": "invoice", "group": ref}, nil)
-		if !res.IsError || resultText(res) != "not found" {
+		if !res.IsError || resultText(res) != groupNotFoundText(ref, "Boat Project") {
 			t.Errorf("group %q: IsError=%v %q", ref, res.IsError, resultText(res))
 		}
 	}

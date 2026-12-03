@@ -283,3 +283,10 @@ func httpSession(t *testing.T, srv *httptest.Server, token string) (*mcp.ClientS
 	t.Cleanup(func() { cs.Close() })
 	return cs, bt
 }
+
+// groupNotFoundText is the error an agent gets for a group argument its key
+// can't see. It depends only on the ref and the key's own groups, so a group
+// outside the scope and a missing one read the same (#0044).
+func groupNotFoundText(ref string, visible ...string) string {
+	return (&GroupNotFoundError{Ref: ref, Visible: visible}).Error()
+}

@@ -82,7 +82,11 @@ func TestMarkNoReplyNeededOutOfScope(t *testing.T) {
 	}
 	for _, tc := range cases {
 		res := callTool(t, tc.cs, "mark_no_reply_needed", tc.args, nil)
-		if !res.IsError || resultText(res) != "not found" || resultText(res) != resultText(missing) {
+		want := resultText(missing)
+		if g, ok := tc.args["group"].(string); ok {
+			want = groupNotFoundText(g, "Boat Project")
+		}
+		if !res.IsError || resultText(missing) != "not found" || resultText(res) != want {
 			t.Errorf("%s: IsError=%v %q (missing thread: %q)", tc.name, res.IsError, resultText(res), resultText(missing))
 		}
 	}
@@ -156,7 +160,7 @@ func TestMarkNoReplyNeededGroups(t *testing.T) {
 	}
 	// An unknown group too.
 	if res := callTool(t, both, "mark_no_reply_needed",
-		map[string]any{"thread_id": e.BoatThread, "group": "Nope"}, nil); !res.IsError || resultText(res) != "not found" {
+		map[string]any{"thread_id": e.BoatThread, "group": "Nope"}, nil); !res.IsError || resultText(res) != groupNotFoundText("Nope", "Boat Project", "Taxes") {
 		t.Errorf("unknown group: IsError=%v %q", res.IsError, resultText(res))
 	}
 	// A note that is too long is a bad request.

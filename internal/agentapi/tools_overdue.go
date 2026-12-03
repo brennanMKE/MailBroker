@@ -73,7 +73,7 @@ func registerOverdueTools(r *Registry) {
 		Description: "Threads that need your reply and are past due (or, with include_due_soon, due within 1 business day), " +
 			"sorted by overdue_business_days, most overdue first. Also returns waiting_on_them counts per group and any " +
 			"mail account needing reconnect: if one is listed, mail may be missing, so an empty list doesn't mean nothing is overdue. " +
-			"gmail_link is set only for threads of Gmail API accounts.",
+			"gmail_link is set only for threads of Gmail API accounts." + groupArgNote + scopeNote,
 		REST:    "GET /api/overdue",
 		Handler: overdueTool,
 	})

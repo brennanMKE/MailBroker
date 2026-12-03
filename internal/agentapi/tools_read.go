@@ -158,6 +158,13 @@ type SearchOut struct {
 	Hits []SearchHitOut `json:"hits" jsonschema:"matching messages, newest first"`
 }
 
+// scopeNote and groupArgNote keep agents from answering about the wrong group
+// when asked about one their key can't see (#0044).
+const scopeNote = " This key sees only the groups list_groups returns; the user may have other groups this key can't see. " +
+	"If asked about a group that list_groups doesn't return, say this key can't see it: never answer with another group's mail."
+
+const groupArgNote = " To check one group, pass its name or ID as group."
+
 const bodyNote = " Bodies are plain text with quoted replies trimmed; attachments are listed by name only and their contents are not available."
 
 func registerReadTools(r *Registry) {
@@ -165,7 +172,7 @@ func registerReadTools(r *Registry) {
 		Name: "list_groups",
 		Description: "List the email groups this key can see. Each group is a set of senders (addresses or domains). " +
 			"Returns each group's ID, name, reply deadline in business days, and its thread counts by status " +
-			"(needs_reply, waiting_on_them, done, dismissed, plus how many needs_reply threads are overdue).",
+			"(needs_reply, waiting_on_them, done, dismissed, plus how many needs_reply threads are overdue)." + scopeNote,
 		REST:    "GET /api/groups",
 		Handler: listGroups,
 	})
@@ -175,7 +182,7 @@ func registerReadTools(r *Registry) {
 			"status (needs_reply, waiting_on_them, done, dismissed) and last-message time. " +
 			"Returns per thread and group: thread_id, subject, participants, last message time, message count, status, " +
 			"and for needs_reply the due_at time, overdue flag and overdue_business_days. " +
-			"Use get_thread with a thread_id to read the messages.",
+			"Use get_thread with a thread_id to read the messages." + groupArgNote + scopeNote,
 		REST:    "GET /api/threads",
 		Handler: listThreads,
 	})
@@ -191,7 +198,7 @@ func registerReadTools(r *Registry) {
 		Name: "search",
 		Description: "Full-text search over the subjects and bodies of stored messages in the groups this key can see, " +
 			"newest first. Returns thread_id, message_id, subject, sender, time and a snippet with matches in [brackets]. " +
-			"Use get_thread to read a whole thread." + bodyNote,
+			"Use get_thread to read a whole thread." + groupArgNote + bodyNote + scopeNote,
 		REST:    "GET /api/search",
 		Handler: search,
 	})
