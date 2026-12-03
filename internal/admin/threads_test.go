@@ -138,7 +138,7 @@ func TestThreadsPageFiltersByGroupAndStatus(t *testing.T) {
 		t.Fatalf("seeded status = %s", s)
 	}
 
-	// Default: needs reply, all groups.
+	// Default: all statuses, all groups.
 	r := b.get("/admin/threads")
 	wantStatus(t, "threads", r, http.StatusOK)
 	wantBody(t, "threads", r,
@@ -149,7 +149,9 @@ func TestThreadsPageFiltersByGroupAndStatus(t *testing.T) {
 		`name="csrf" value="`+b.csrf+`"`,
 		`class="active" aria-current="page">Threads`,
 		`/admin/static/threads.css`)
-	dontWantBody(t, "threads", r, "Mast order")
+	// The default is every status (the user expects a group to show all its threads).
+	wantBody(t, "threads", r, "Mast order")
+	dontWantBody(t, "needs reply", b.get("/admin/threads?status=needs_reply"), "Mast order")
 
 	// Group filter.
 	r = b.get(fmt.Sprintf("/admin/threads?group=%d", f.tax))
@@ -211,7 +213,7 @@ func TestDismissAndUndoFromThreadsPage(t *testing.T) {
 	wantBody(t, "dismissed list", r, "Hull quote", "Dismissed by you", "Handled by phone",
 		"Marked as no reply needed.", `action="`+undo+`"`)
 	dontWantBody(t, "dismissed list", r, "overdue", `class="is-overdue"`)
-	dontWantBody(t, "needs reply list", b.get("/admin/threads"), "Hull quote")
+	dontWantBody(t, "needs reply list", b.get("/admin/threads?status=needs_reply"), "Hull quote")
 
 	// Undo, with a hostile return URL: falls back to the threads page.
 	r = b.postForm(undo, url.Values{"return": {"https://evil.example/admin/threads"}})

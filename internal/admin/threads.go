@@ -48,11 +48,11 @@ var statusFilters = []struct {
 	Value string
 	Label string
 }{
+	{"all", "All"},
 	{string(store.StatusNeedsReply), "Needs reply"},
 	{string(store.StatusWaitingOnThem), "Waiting on them"},
 	{string(store.StatusDismissed), "Dismissed"},
 	{string(store.StatusDone), "Done"},
-	{"all", "All"},
 }
 
 var statusLabels = map[store.Status]string{
@@ -143,7 +143,7 @@ func threadLink(acct store.Account, sourceID string) string {
 func (a *Admin) threadsPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	d := threadsData{Status: string(store.StatusNeedsReply)}
+	d := threadsData{Status: "all"} // every thread unless a status is picked
 	for _, s := range statusFilters {
 		d.Statuses = append(d.Statuses, struct{ Value, Label string }{s.Value, s.Label})
 	}
