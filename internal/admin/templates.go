@@ -27,7 +27,9 @@ type View struct {
 	CSRF   string // the token for forms ({{template "csrf" .}}) and fetch calls
 	Flash  string // a one-line notice shown above the content
 	Error  string // a one-line error shown above the content
-	Data   any
+	// LoggedIn shows the nav and the Log out button. render sets it.
+	LoggedIn bool
+	Data     any
 }
 
 type pageSet struct {
@@ -92,7 +94,10 @@ func (a *Admin) render(w http.ResponseWriter, r *http.Request, status int, page 
 		return
 	}
 	v.CSRF = a.csrf
-	v.Nav = sortedNav()
+	v.LoggedIn = a.hasSession(r)
+	if v.LoggedIn {
+		v.Nav = sortedNav()
+	}
 	if v.Active == "" {
 		v.Active = r.URL.Path
 	}

@@ -171,14 +171,10 @@ func TestThreadsPageFiltersByGroupAndStatus(t *testing.T) {
 	wantStatus(t, "bad status", b.get("/admin/threads?status=bogus"), http.StatusBadRequest)
 	wantStatus(t, "bad group", b.get("/admin/threads?group=x"), http.StatusBadRequest)
 
-	// No sign-in: a fresh browser sees the pages.
+	// A browser that hasn't logged in is sent to the login page.
 	anon := f.e.browser()
-	if r := anon.get("/admin/threads"); r.status != http.StatusOK {
-		t.Errorf("fresh browser threads: status %d", r.status)
-	}
-	if r := anon.get("/admin/audit"); r.status != http.StatusOK {
-		t.Errorf("fresh browser audit: status %d", r.status)
-	}
+	wantRedirect(t, "fresh browser threads", anon.get("/admin/threads"), "/admin/login?next=%2Fadmin%2Fthreads")
+	wantRedirect(t, "fresh browser audit", anon.get("/admin/audit"), "/admin/login?next=%2Fadmin%2Faudit")
 }
 
 func TestDismissAndUndoFromThreadsPage(t *testing.T) {

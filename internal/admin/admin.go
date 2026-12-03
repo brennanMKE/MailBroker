@@ -1,28 +1,35 @@
 // Package admin is MailBroker's web admin: the pages under /admin/ and the
 // middleware that keeps browsers' cross-site requests out of them.
 //
-// The admin has no login (docs/design.md, "Trust boundary"). It is served on
-// its own loopback admin port, which agent sandboxes must not allow, and
-// anything unsandboxed that can reach that port is trusted. What it still
-// defends against is the browser: any web page can make your browser send
-// requests to localhost. So every request must carry a loopback Host (no
-// DNS rebinding), every write must come from the admin's own origin (Origin
-// or Sec-Fetch-Site), and every write must carry the CSRF token, which is
-// derived from a random secret made when the process starts.
+// Every admin route except the login page and the static assets needs a
+// session, and a session needs Touch ID or the Mac password (login.go,
+// docs/design.md "Trust boundary"). Any local process can reach the admin
+// port, including an agent's sandboxed shell, so reaching it is not enough.
+// The person at the Mac approves each login in a system prompt that shows
+// the code their browser shows.
+//
+// The browser checks stay in place on top of the session, since any web
+// page can make your browser send requests to localhost: every request must
+// carry a loopback Host (no DNS rebinding), every write must come from the
+// admin's own origin (Origin or Sec-Fetch-Site), and every write must carry
+// the CSRF token, which is derived from a random secret made when the
+// process starts.
 //
 // The package builds a mountable http.Handler. The server (internal/app)
 // mounts it at /admin/ on the admin port:
 //
-//	a, err := admin.New(ctx, admin.Config{Store: st, Port: 8026, AgentPort: 8025})
+//	a, err := admin.New(ctx, admin.Config{Store: st, Port: 8026, AgentPort: 8025,
+//		Authenticator: localauth.New()})
 //	mux.Handle("/admin/", a)
 //
 // Structure for feature pages (accounts, groups, keys, settings, threads):
 //
 //   - Each feature adds one file, e.g. groups.go, with an init function that
 //     calls registerRoutes (and registerNav for a top-level nav entry).
-//   - Routes go through Router: Page for GET pages (and the few GET routes
-//     such as static assets), Action for state-changing requests,
-//     which need the CSRF token.
+//   - Routes go through Router: Page for GET pages, Action for
+//     state-changing requests, which need the CSRF token. Both need a
+//     session. PublicPage and PublicAction (no session) are only for the
+//     login page and the static assets.
 //   - Templates live in templates/. Each page file defines "content" (and
 //     optionally "title") and is rendered inside layout.html with
 //     Admin.render. Files named _*.html are shared partials available to
@@ -58,6 +65,9 @@ type Config struct {
 	// AgentPort is the agent API's port, used in the MCP client snippets
 	// shown when a key is created (http://localhost:<AgentPort>/mcp).
 	AgentPort int
+	// Authenticator approves logins: localauth.New() (Touch ID or the Mac
+	// password) in production, a fake in tests. Nil refuses every login.
+	Authenticator Authenticator
 	// Now overrides the clock in tests.
 	Now func() time.Time
 }
@@ -76,6 +86,9 @@ type Admin struct {
 	pages     *pageSet
 	handler   http.Handler
 	imap      *IMAPConfig // set by SetIMAP (imap.go)
+	auth      Authenticator
+	logins    logins  // login codes, sessions and the rate limit (login.go)
+	routeList []Route // every registered route (router.go)
 }
 
 // New builds the admin handler.
@@ -99,6 +112,7 @@ func New(ctx context.Context, cfg Config) (*Admin, error) {
 		port:      cfg.Port,
 		agentPort: cfg.AgentPort,
 		now:       cfg.Now,
+		auth:      cfg.Authenticator,
 	}
 	if a.now == nil {
 		a.now = time.Now

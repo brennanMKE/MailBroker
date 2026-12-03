@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennanMKE/mailbroker/internal/admin/admintest"
 	"github.com/brennanMKE/mailbroker/internal/imapsrc/imaptest"
 	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
@@ -31,6 +32,7 @@ func TestIMAPAccountAddedInAdminStartsSync(t *testing.T) {
 		AgentPort:     testAgentPort,
 		AdminPort:     testAdminPort,
 		IMAPTLSConfig: srv.ClientTLS,
+		AdminAuth:     admintest.Allow(),
 		Logf:          t.Logf,
 	})
 	if err != nil {
@@ -46,7 +48,9 @@ func TestIMAPAccountAddedInAdminStartsSync(t *testing.T) {
 	}
 
 	h := a.AdminHandler()
-	page := do(h, "GET", "localhost:18026", "/admin/accounts?add=other")
+	session := admintest.Login(t, h, "localhost:18026")
+	cookie := session.Name + "=" + session.Value
+	page := do(h, "GET", "localhost:18026", "/admin/accounts?add=other", "Cookie", cookie)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "data-imap-form") {
 		t.Fatalf("accounts page: %d\n%s", page.Code, page.Body)
 	}
@@ -62,6 +66,7 @@ func TestIMAPAccountAddedInAdminStartsSync(t *testing.T) {
 	r.Host = "localhost:18026"
 	r.Header.Set("Origin", "http://localhost:18026")
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Cookie", cookie)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusSeeOther {

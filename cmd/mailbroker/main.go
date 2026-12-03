@@ -10,6 +10,10 @@
 // -config, $MAILBROKER_CONFIG, or ~/Library/Application Support/MailBroker/config.json.
 // mcp reads only the agent port: -port, then $MAILBROKER_PORT, then the
 // config file's port, then 8025.
+//
+// The web admin asks for Touch ID, or the Mac password, to log in
+// (internal/localauth), so serve must run in your logged-in Mac session: the
+// LaunchAgent has LimitLoadToSessionType Aqua.
 package main
 
 import (
@@ -30,8 +34,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/brennanMKE/mailbroker/internal/admin"
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/app"
+	"github.com/brennanMKE/mailbroker/internal/localauth"
 	"github.com/brennanMKE/mailbroker/internal/mcpproxy"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 )
@@ -54,8 +60,8 @@ flags:
   -admin-port N      the admin port (overrides the config's admin_port; serve only)
 
 The config file is optional; see the README for its settings. Agent sandboxes
-may allow the agent port but must not allow the admin port: the admin has no
-login.
+may allow the agent port but must not allow the admin port. The admin asks
+for Touch ID (or your Mac password) to log in.
 `
 
 func main() {
@@ -138,7 +144,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		agentLn.Close()
 		return err
 	}
-	return serve(ctx, cfg, keychain(), agentLn, adminLn, stdout)
+	return serve(ctx, cfg, keychain(), localauth.New(), agentLn, adminLn, stdout)
 }
 
 // keychain is the secrets store: the login Keychain under com.mailbroker,
@@ -174,8 +180,8 @@ func (ls listeners) Close() {
 }
 
 // serve runs the agent API on agentLs and the web admin on adminLs until ctx
-// is done.
-func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs listeners, stdout io.Writer) error {
+// is done. auth approves admin logins (Touch ID in production).
+func serve(ctx context.Context, cfg *Config, sec secrets.Store, auth admin.Authenticator, agentLs, adminLs listeners, stdout io.Writer) error {
 	defer agentLs.Close()
 	defer adminLs.Close()
 	if cfg.LegacyCredentialsFile != "" {
@@ -190,6 +196,7 @@ func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs
 		SyncInterval: time.Duration(cfg.SyncInterval),
 		AgentPort:    cfg.Port,
 		AdminPort:    cfg.AdminPort,
+		AdminAuth:    auth,
 		Logf:         log.Printf,
 	})
 	if err != nil {
@@ -211,7 +218,7 @@ func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs
 		}
 	}
 	agent := fmt.Sprintf("http://localhost:%d", cfg.Port)
-	fmt.Fprintf(stdout, "MailBroker %s\n  admin:  %s/admin/  (open in your browser; agent sandboxes must not allow this port)\n  agents: %s/mcp (MCP), %s/api/ (REST)\n",
+	fmt.Fprintf(stdout, "MailBroker %s\n  admin:  %s/admin/  (open in your browser and log in with Touch ID; agent sandboxes must not allow this port)\n  agents: %s/mcp (MCP), %s/api/ (REST)\n",
 		version, a.Admin.Origin(), agent, agent)
 
 	select {

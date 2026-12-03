@@ -14,9 +14,12 @@
 <body>
 <header class="top">
   <a class="brand" href="/admin/"><img src="/admin/static/favicon.png" alt="" width="24" height="24">MailBroker</a>
+  {{if .LoggedIn}}
   <nav>
     {{range .Nav}}<a href="{{.Path}}"{{if eq .Path $.Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}
   </nav>
+  <form class="logout" method="post" action="/admin/logout">{{template "csrf" .}}<button type="submit">Log out</button></form>
+  {{end}}
 </header>
 <main>
 {{template "flash" .}}

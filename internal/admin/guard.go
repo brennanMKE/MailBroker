@@ -11,8 +11,9 @@ import (
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
-// Browser-attack protection. The admin has no login (see the package docs),
-// so these checks are what stop a web page in your browser from using it:
+// Browser-attack protection. These checks stop a web page in your browser
+// from using the admin. They come on top of the login session (login.go),
+// which is what stops other local processes:
 //
 //   - guard, on every request: a loopback Host (blocks DNS rebinding), no
 //     agent API key, and for writes a same-origin Origin or Sec-Fetch-Site.

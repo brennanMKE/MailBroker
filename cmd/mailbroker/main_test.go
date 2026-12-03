@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/brennanMKE/mailbroker/internal/admin/admintest"
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
@@ -293,9 +295,9 @@ func freeListeners(t *testing.T) (listeners, int) {
 
 // TestServe runs the serve command on two free ports with in-memory
 // secrets and a temp database: it prints both URLs and no setup code,
-// answers /healthz on both ports, serves the admin with no sign-in on the
-// admin port only, serves the agent API on the agent port only, and stops
-// on cancel.
+// answers /healthz on both ports, serves the admin on the admin port only
+// and only after a login (through a fake authenticator), serves the agent
+// API on the agent port only, and stops on cancel.
 func TestServe(t *testing.T) {
 	agentLs, port := freeListeners(t)
 	adminLs, adminPort := freeListeners(t)
@@ -307,7 +309,8 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	out := &syncBuffer{}
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, cfg, sec, agentLs, adminLs, out) }()
+	auth := admintest.Allow()
+	go func() { done <- serve(ctx, cfg, sec, auth, agentLs, adminLs, out) }()
 
 	base := "http://localhost:" + strconv.Itoa(adminPort)
 	agent := "http://localhost:" + strconv.Itoa(port)
@@ -353,12 +356,28 @@ func TestServe(t *testing.T) {
 	if code, loc, _ := get(base + "/"); code != 302 || loc != "/admin/" {
 		t.Errorf("/ = %d -> %q", code, loc)
 	}
-	// The admin has no sign-in.
-	if code, _, body := get(base + "/admin/"); code != 200 || !strings.Contains(body, "Agent keys") {
-		t.Errorf("/admin/ = %d, body %q", code, body)
+	// The admin needs a login: without one, pages go to the login page and
+	// show no data.
+	if code, loc, body := get(base + "/admin/keys"); code != 303 || loc != "/admin/login?next=%2Fadmin%2Fkeys" || strings.Contains(body, "Agent keys") {
+		t.Errorf("/admin/keys without a login = %d -> %q, body %q", code, loc, body)
 	}
-	if code, _, _ := get(base + "/admin/login"); code != 404 {
-		t.Errorf("/admin/login = %d, want 404", code)
+	if code, _, body := get(base + "/admin/login"); code != 200 || !strings.Contains(body, "Unlock with Touch ID") {
+		t.Errorf("/admin/login = %d, body %q", code, body)
+	}
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar, CheckRedirect: noRedirect.CheckRedirect}
+	admintest.LoginClient(t, browser, base)
+	if len(auth.Reasons()) != 1 {
+		t.Errorf("login prompts = %q", auth.Reasons())
+	}
+	if resp, err := browser.Get(base + "/admin/"); err != nil {
+		t.Fatal(err)
+	} else {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(b), "Agent keys") {
+			t.Errorf("/admin/ after login = %d, body %q", resp.StatusCode, b)
+		}
 	}
 	if code, loc, _ := get("http://127.0.0.1:" + strconv.Itoa(adminPort) + "/admin/keys"); code != 302 || loc != base+"/admin/keys" {
 		t.Errorf("127.0.0.1 admin = %d -> %q", code, loc)

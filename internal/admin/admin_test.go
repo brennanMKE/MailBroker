@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennanMKE/mailbroker/internal/admin/admintest"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
 
@@ -30,8 +31,11 @@ type testEnv struct {
 	store *store.Store
 	admin *Admin
 	srv   *httptest.Server
-	mu    sync.Mutex
-	clock time.Time
+	auth  *admintest.Authenticator
+	// noAuth starts the Admin with no Authenticator.
+	noAuth bool
+	mu     sync.Mutex
+	clock  time.Time
 }
 
 func openStore(t *testing.T) *store.Store {
@@ -48,7 +52,7 @@ func openStore(t *testing.T) *store.Store {
 
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
-	e := &testEnv{t: t, store: openStore(t), clock: time.Now()}
+	e := &testEnv{t: t, store: openStore(t), clock: time.Now(), auth: admintest.Allow()}
 	e.start()
 	return e
 }
@@ -59,7 +63,11 @@ func (e *testEnv) start() {
 	if e.srv != nil {
 		e.srv.Close()
 	}
-	a, err := New(context.Background(), Config{Store: e.store, Port: testPort, AgentPort: testAgentPort, Now: e.now})
+	cfg := Config{Store: e.store, Port: testPort, AgentPort: testAgentPort, Now: e.now, Authenticator: e.auth}
+	if e.noAuth {
+		cfg.Authenticator = nil
+	}
+	a, err := New(context.Background(), cfg)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -100,11 +108,12 @@ func (e *testEnv) browser() *browser {
 	}}
 }
 
-// open is a browser that has loaded the admin home page, so it holds the
-// page's CSRF token. There is no sign-in.
+// open is a browser that has logged in (through the fake authenticator)
+// and loaded the admin home page, so it holds the page's CSRF token.
 func (e *testEnv) open() *browser {
 	e.t.Helper()
 	b := e.browser()
+	b.login()
 	wantStatus(e.t, "home", b.get("/admin/"), http.StatusOK)
 	if b.csrf == "" {
 		e.t.Fatal("home page has no CSRF token")
@@ -116,6 +125,45 @@ type resp struct {
 	status int
 	header http.Header
 	body   []byte
+}
+
+// sessionCookie is the browser's session cookie value, "" if none.
+func (b *browser) sessionCookie() string {
+	u, _ := url.Parse(b.e.srv.URL + Prefix + "/")
+	for _, c := range b.c.Jar.Cookies(u) {
+		if c.Name == SessionCookie {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+// loginPage loads the login page and returns what it shows.
+func (b *browser) loginPage(path string) admintest.Page {
+	b.e.t.Helper()
+	r := b.get(path)
+	p, ok := admintest.ParseLoginPage(string(r.body))
+	if r.status != http.StatusOK || !ok {
+		b.e.t.Fatalf("login page %s: %d\n%s", path, r.status, r.body)
+	}
+	return p
+}
+
+// submitLogin clicks Unlock on a login page.
+func (b *browser) submitLogin(p admintest.Page) resp {
+	b.e.t.Helper()
+	form := url.Values{"csrf": {p.CSRF}, "challenge": {p.Challenge}, "next": {p.Next}}
+	return b.do("POST", "/admin/login", []byte(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+}
+
+// login logs the browser in; the env's authenticator must approve.
+func (b *browser) login() {
+	b.e.t.Helper()
+	r := b.submitLogin(b.loginPage("/admin/login"))
+	if r.status != http.StatusSeeOther {
+		b.e.t.Fatalf("login: %d\n%s", r.status, r.body)
+	}
 }
 
 // do sends a request. Writes get Origin: the admin origin unless hdr sets
@@ -188,33 +236,6 @@ func wantRedirect(t *testing.T, what string, r resp, to string) {
 	}
 }
 
-// TestNoSignIn checks the trust model: any loopback browser gets the pages
-// with no sign-in and no cookies, and the old sign-in routes are gone.
-func TestNoSignIn(t *testing.T) {
-	e := newEnv(t)
-	b := e.browser()
-	for _, p := range []string{"/admin/", "/admin/accounts", "/admin/groups", "/admin/keys",
-		"/admin/settings", "/admin/threads", "/admin/audit"} {
-		r := b.get(p)
-		wantStatus(t, "GET "+p, r, http.StatusOK)
-		if c := r.header.Values("Set-Cookie"); len(c) != 0 {
-			t.Errorf("GET %s set cookies %q", p, c)
-		}
-		if !strings.Contains(string(r.body), `<nav>`) || strings.Contains(string(r.body), "Sign out") {
-			t.Errorf("GET %s: nav missing or a sign-out button present", p)
-		}
-	}
-	for _, p := range []string{"/admin/login", "/admin/setup", "/admin/passkeys"} {
-		wantStatus(t, "GET "+p, b.get(p), http.StatusNotFound)
-	}
-	for _, p := range []string{"/admin/logout", "/admin/login/begin", "/admin/setup/begin", "/admin/passkeys/begin"} {
-		r := b.post(p, map[string]string{})
-		if r.status != http.StatusNotFound && r.status != http.StatusMethodNotAllowed {
-			t.Errorf("POST %s = %d, want 404 or 405", p, r.status)
-		}
-	}
-}
-
 // TestOriginRequiredOnWrites covers the browser-attack protection on
 // writes: a cross-origin POST and a POST with no Origin (and no
 // Sec-Fetch-Site) are refused even with the right CSRF token; same-origin
@@ -277,13 +298,16 @@ func TestOriginRequiredOnWrites(t *testing.T) {
 // that resolves to 127.0.0.1 still sends Host: evil.example.
 func TestLoopbackHostRequired(t *testing.T) {
 	e := newEnv(t)
-	b := e.browser()
+	b := e.open()
 	for _, host := range []string{"evil.example", "evil.example:8787", "localhost.evil.example:8787", "10.0.0.1:8787"} {
 		r := b.do("GET", "/admin/", nil, map[string]string{"Host": host})
 		wantStatus(t, "Host "+host, r, http.StatusForbidden)
 	}
+	// The jar files the session cookie under the server's 127.0.0.1 URL,
+	// so send it by hand with another Host.
+	cookie := b.sessionCookie()
 	for _, host := range []string{"localhost:8787", "127.0.0.1:8787", "[::1]:8787", "LOCALHOST:8787"} {
-		r := b.do("GET", "/admin/", nil, map[string]string{"Host": host})
+		r := b.do("GET", "/admin/", nil, map[string]string{"Host": host, "Cookie": SessionCookie + "=" + cookie})
 		wantStatus(t, "Host "+host, r, http.StatusOK)
 	}
 }
@@ -315,7 +339,7 @@ func TestCSRFRejection(t *testing.T) {
 	good := b.csrf
 
 	// Every page carries the same per-process token.
-	other := e.browser()
+	other := e.open()
 	other.get("/admin/keys")
 	if other.csrf != good {
 		t.Fatalf("CSRF token differs between pages: %q vs %q", other.csrf, good)
@@ -339,8 +363,10 @@ func TestCSRFRejection(t *testing.T) {
 		t.Fatalf("form with CSRF = %d; body %s", r.status, r.body)
 	}
 
-	// A restart makes a new secret, so the old token stops working.
+	// A restart makes a new secret, so the old token stops working (and
+	// logs everyone out).
 	e.start()
+	b.login()
 	wantStatus(t, "old token after restart", form(url.Values{"timezone": {"UTC"}, "csrf": {good}}), http.StatusForbidden)
 	b.get("/admin/")
 	if b.csrf == good || b.csrf == "" {

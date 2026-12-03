@@ -23,6 +23,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/brennanMKE/mailbroker/internal/admin/admintest"
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/app"
 	"github.com/brennanMKE/mailbroker/internal/imapsrc/imaptest"
@@ -68,6 +69,7 @@ func TestSwitchGmailAPIAccountToIMAP(t *testing.T) {
 		IMAPTLSConfig: srv.ClientTLS,
 		AgentPort:     switchAgentPort,
 		AdminPort:     switchAdminPort,
+		AdminAuth:     admintest.Allow(),
 		AgentOptions:  []agentapi.Option{agentapi.WithClock(func() time.Time { return *h.now.Load() })},
 		Logf:          t.Logf,
 	})
@@ -220,9 +222,11 @@ func TestSwitchGmailAPIAccountToIMAP(t *testing.T) {
 	// 3. Switch to IMAP on the Accounts page, as the browser does.
 	adm := a.AdminHandler()
 	origin := "http://localhost:" + strconv.Itoa(switchAdminPort)
+	session := admintest.Login(t, adm, "localhost:"+strconv.Itoa(switchAdminPort))
 	page := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/admin/accounts", nil)
 	req.Host = "localhost:" + strconv.Itoa(switchAdminPort)
+	req.AddCookie(session)
 	adm.ServeHTTP(page, req)
 	action := "/admin/accounts/" + strconv.FormatInt(acct.ID, 10) + "/switch-imap"
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `action="`+action+`"`) {
@@ -238,6 +242,7 @@ func TestSwitchGmailAPIAccountToIMAP(t *testing.T) {
 	req.Host = "localhost:" + strconv.Itoa(switchAdminPort)
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(session)
 	res := httptest.NewRecorder()
 	adm.ServeHTTP(res, req)
 	if res.Code != http.StatusSeeOther || !strings.Contains(res.Header().Get("Location"), "msg=switched&") {

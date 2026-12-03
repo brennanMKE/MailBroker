@@ -53,6 +53,10 @@ type Config struct {
 	// AgentPort must then be set too, and differ. Zero leaves Admin nil (the
 	// agent API and sync only).
 	AdminPort int
+	// AdminAuth approves admin logins: localauth.New() (Touch ID or the Mac
+	// password) in production, admintest.Allow() in tests. Nil refuses
+	// every admin login.
+	AdminAuth admin.Authenticator
 	// AdminNow overrides the admin's clock in tests.
 	AdminNow func() time.Time
 	// Logf logs sync progress; nil uses log.Printf.
@@ -125,7 +129,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		a.logf = log.Printf
 	}
 	if cfg.AdminPort > 0 {
-		adm, err := admin.New(ctx, admin.Config{Store: st, Port: cfg.AdminPort, AgentPort: cfg.AgentPort, Now: cfg.AdminNow})
+		adm, err := admin.New(ctx, admin.Config{Store: st, Port: cfg.AdminPort, AgentPort: cfg.AgentPort,
+			Authenticator: cfg.AdminAuth, Now: cfg.AdminNow})
 		if err != nil {
 			st.Close()
 			return nil, err
@@ -201,7 +206,8 @@ func (a *App) AgentHandler() http.Handler {
 
 // AdminHandler is the admin port's HTTP surface:
 //
-//   - /admin/ — the web admin (no login; see docs/design.md "Trust boundary")
+//   - /admin/ — the web admin; everything but its login page and static
+//     assets needs a Touch ID login (docs/design.md "Trust boundary")
 //   - /healthz — "ok"
 //   - / and /favicon.ico — redirects into /admin/
 //
