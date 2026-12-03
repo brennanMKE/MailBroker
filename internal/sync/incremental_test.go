@@ -166,17 +166,15 @@ func TestIncrementalAppliesHistory(t *testing.T) {
 		t.Errorf("m1b labels = %v", m1b.Labels)
 	}
 
-	// messagesDeleted
-	if e.stored(t, "m3") {
-		t.Error("m3 was not deleted")
+	// messagesDeleted: a stored message deleted at the source is kept (#0046).
+	if !e.stored(t, "m3") {
+		t.Error("m3 was deleted at the source and must be kept")
 	}
 
 	if res.Added != 3 || res.Deleted != 1 || res.FlagsUpdated != 1 {
 		t.Errorf("counts: added %d deleted %d flags %d, want 3 1 1", res.Added, res.Deleted, res.FlagsUpdated)
 	}
-	want := e.threadIDs(t, "t1", "t8")
-	th3, _ := e.thread(t, "t3")
-	want = sorted(append(want, th3.ID))
+	want := sorted(e.threadIDs(t, "t1", "t8")) // t3 is untouched: its message is kept
 	if got := sorted(res.ThreadIDs); !slices.Equal(got, want) {
 		t.Errorf("ThreadIDs = %v, want %v", got, want)
 	}

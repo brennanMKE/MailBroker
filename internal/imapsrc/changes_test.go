@@ -77,15 +77,12 @@ func TestIMAPSyncDeletedOnServerIsRemoved(t *testing.T) {
 	if f := flagFetches(e.ts, n); len(f) != 1 || strings.Contains(f[0], "CHANGEDSINCE") {
 		t.Errorf("flag fetches = %v, want one full check", f)
 	}
-	if _, ok := e.stored("mid:a2@client.com"); ok {
-		t.Error("a2 still stored after it was deleted on the server")
+	// Mail from others deleted on the server is kept, without locations (#0046).
+	if a2, ok := e.stored("mid:a2@client.com"); !ok || len(a2.Locations) != 0 {
+		t.Errorf("a2 after the delete = %+v (stored %v), want kept with no locations", a2, ok)
 	}
-	if msgs := e.messages("msgid:a1@client.com"); len(msgs) != 1 || msgs[0].SourceID != "mid:a1@client.com" {
-		t.Errorf("a1 thread = %+v, want a1 only", msgs)
-	}
-	th, _ := e.st.GetThreadBySourceID(context.Background(), e.acct.ID, "msgid:a1@client.com")
-	if !containsInt(res.ThreadIDs, th.ID) {
-		t.Errorf("pass touched %v, want the thread %d for a status recompute", res.ThreadIDs, th.ID)
+	if msgs := e.messages("msgid:a1@client.com"); len(msgs) != 2 {
+		t.Errorf("a1 thread = %+v, want a1 and a2 kept", msgs)
 	}
 
 	// New mail and a delete in the same pass.
@@ -95,8 +92,8 @@ func TestIMAPSyncDeletedOnServerIsRemoved(t *testing.T) {
 	if res.Deleted != 1 || res.Added != 1 {
 		t.Errorf("pass = %+v, want 1 added and 1 deleted", res)
 	}
-	if _, ok := e.stored("mid:a1@client.com"); ok {
-		t.Error("a1 still stored")
+	if _, ok := e.stored("mid:a1@client.com"); !ok {
+		t.Error("a1 deleted on the server must be kept")
 	}
 	if _, ok := e.stored("mid:a3@client.com"); !ok {
 		t.Error("a3 not stored")
@@ -185,8 +182,8 @@ func TestIMAPSyncSeenFlagWithCondstore(t *testing.T) {
 	if res := e.pass(); res.Deleted != 1 {
 		t.Errorf("pass after the delete = %+v, want 1 deleted", res)
 	}
-	if _, ok := e.stored("mid:a2@client.com"); ok {
-		t.Error("a2 still stored")
+	if a2, ok := e.stored("mid:a2@client.com"); !ok || len(a2.Locations) != 0 {
+		t.Error("a2 from a group member must be kept, with no locations (#0046)")
 	}
 }
 

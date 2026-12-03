@@ -21,7 +21,8 @@ type IncrementalResult struct {
 	// ThreadIDs are the internal IDs of the threads the pass touched, each
 	// once. Status is recomputed for these through OnThreadsChanged.
 	ThreadIDs []int64
-	// Added counts new messages stored, Deleted the messages removed and
+	// Added counts new messages stored, Deleted the stored messages that
+	// were deleted at the source (and kept here, #0046), and
 	// FlagsUpdated the stored messages whose flags (FromMe, Draft, labels)
 	// were refreshed.
 	Added, Deleted, FlagsUpdated int
@@ -40,7 +41,10 @@ type IncrementalResult struct {
 //     locally (the whole thread is then stored, as in Backfill), or when its
 //     thread is already stored.
 //   - Changed: a stored message's FromMe, Draft and labels are refreshed.
-//   - Deleted: a stored message is removed.
+//   - Deleted: a stored message from others is kept: mail deleted or moved
+//     to Spam in the mailbox stays in MailBroker, so a thread that needs a
+//     reply can't disappear (#0046). A message of yours is removed, so its
+//     thread needs a reply again.
 //
 // The new cursor is stored only after every change was applied, so a
 // failed pass is retried from the same point. Then OnThreadsChanged is
@@ -145,7 +149,7 @@ func (s *Syncer) incremental(ctx context.Context, acct store.Account) (Increment
 	}
 	res.Cursor = newCursor
 	if p.added+p.deleted+p.flags > 0 {
-		s.logf("sync: %s: %d added, %d deleted, %d flag changes in %d threads",
+		s.logf("sync: %s: %d added, %d deleted in the mailbox (only yours removed), %d flag changes in %d threads",
 			acct.Email, p.added, p.deleted, p.flags, len(p.threads))
 	}
 	if s.OnThreadsChanged != nil && len(res.ThreadIDs) > 0 {
@@ -297,6 +301,9 @@ func (p *changesPass) apply(ctx context.Context, ch mailsrc.Changes) error {
 	return p.refreshFlags(ctx, ch.Changed)
 }
 
+// deleteMessage handles a message deleted at the source (#0046). Mail from
+// others is kept, so it can't fall through because it was deleted or marked
+// as spam in the mailbox. Only your own messages are removed.
 func (p *changesPass) deleteMessage(ctx context.Context, sourceID string) error {
 	m, err := p.s.Store.GetMessageBySourceID(ctx, p.acct.ID, sourceID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -305,10 +312,20 @@ func (p *changesPass) deleteMessage(ctx context.Context, sourceID string) error 
 	if err != nil {
 		return err
 	}
+	p.deleted++
+	if !m.FromMe {
+		// Kept: mail from others never disappears. Its source locations are
+		// cleared so the source doesn't report it deleted again every pass.
+		return p.s.Store.UpdateMessageFlags(ctx, p.acct.ID, sourceID, store.MessageFlags{
+			FromMe: m.FromMe, Draft: m.Draft, Labels: m.Labels, Locations: []store.MessageLocation{}})
+	}
+	// A message of yours deleted at the source (e.g. a reply you deleted) is
+	// removed, so the thread goes back to needing a reply rather than
+	// counting an answer that no longer exists. Deleting can only make
+	// MailBroker more cautious.
 	if err := p.s.Store.DeleteMessage(ctx, p.acct.ID, sourceID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	p.deleted++
 	p.touch(m.ThreadID)
 	return nil
 }
