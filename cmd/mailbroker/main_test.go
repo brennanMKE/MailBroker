@@ -47,7 +47,6 @@ func TestLoadConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Port != 8025 || c.AdminPort != 8026 || c.Database != filepath.Join(dir, "mailbroker.db") ||
-		c.CredentialsFile != filepath.Join(dir, "credentials.json") ||
 		time.Duration(c.SyncInterval) != mbsync.DefaultInterval {
 		t.Fatalf("defaults = %+v", c)
 	}
@@ -55,7 +54,6 @@ func TestLoadConfigDefaults(t *testing.T) {
 
 func TestLoadConfigFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	home, _ := os.UserHomeDir()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	writeFile(t, path, `{"port": 18999, "admin_port": 18998, "credentials_file": "~/creds.json", "database": "data/mb.db", "sync_interval": "90s"}`)
@@ -63,7 +61,9 @@ func TestLoadConfigFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 18999 || c.AdminPort != 18998 || c.CredentialsFile != filepath.Join(home, "creds.json") ||
+	// credentials_file is from the removed Gmail API source (issue 0038): an
+	// older config with it still loads.
+	if c.Port != 18999 || c.AdminPort != 18998 || c.LegacyCredentialsFile != "~/creds.json" ||
 		c.Database != filepath.Join(dir, "data", "mb.db") || time.Duration(c.SyncInterval) != 90*time.Second {
 		t.Fatalf("config = %+v", c)
 	}
@@ -301,7 +301,7 @@ func TestServe(t *testing.T) {
 	adminLs, adminPort := freeListeners(t)
 	dir := t.TempDir()
 	cfg := &Config{Port: port, AdminPort: adminPort, Database: filepath.Join(dir, "db", "mb.db"),
-		CredentialsFile: filepath.Join(dir, "missing.json"), SyncInterval: Duration(time.Minute)}
+		SyncInterval: Duration(time.Minute)}
 	sec := secrets.NewMemory()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

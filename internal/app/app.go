@@ -1,5 +1,5 @@
 // Package app assembles MailBroker's server components: the encrypted store
-// (keyed from the secrets store), the Gmail sync engine with its background
+// (keyed from the secrets store), the IMAP sync engine with its background
 // Runner, the agent API handler and the web admin. The agent API and the admin
 // are served on separate loopback ports (AgentHandler and AdminHandler), so an
 // agent sandbox can allow one and deny the other (docs/design.md, "Trust
@@ -20,12 +20,8 @@ import (
 	gosync "sync"
 	"time"
 
-	"golang.org/x/oauth2"
-	"google.golang.org/api/option"
-
 	"github.com/brennanMKE/mailbroker/internal/admin"
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
 	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
@@ -34,31 +30,17 @@ import (
 
 // Config is what New needs to assemble the server.
 type Config struct {
-	// Secrets holds the database key and the Gmail OAuth tokens: the
+	// Secrets holds the database key and the IMAP app passwords: the
 	// Keychain in production, secrets.NewMemory() in tests.
 	Secrets secrets.Store
 	// DBPath is the SQLCipher database file. Its key is read from Secrets
 	// (generated on first run).
 	DBPath string
-	// OAuth is the Gmail OAuth client config (gmailsrc.OAuthConfig), used
-	// to connect accounts in the admin and to refresh tokens. Nil means no
-	// client is configured: the admin then can't connect accounts.
-	OAuth *oauth2.Config
-	// LoadOAuth, used when OAuth is nil, loads the client on each use, so a
-	// credentials file added while the server runs is picked up without a
-	// restart (an error wrapping fs.ErrNotExist means no file yet).
-	LoadOAuth func() (*oauth2.Config, error)
-	// CredentialsFile is the client JSON's path, shown in the admin's setup
-	// steps.
-	CredentialsFile string
-	// GmailOptions are appended to every Gmail client's options. Tests point
-	// them at a fake Gmail server with option.WithEndpoint.
-	GmailOptions []option.ClientOption
 	// IMAPTLSConfig is used for every IMAP connection: syncing an IMAP
 	// account and the admin's connection test. Nil means the system roots;
 	// tests pass one that trusts their in-process IMAP server.
 	IMAPTLSConfig *tls.Config
-	// SyncInterval is the history poll interval; zero means
+	// SyncInterval is the poll interval; zero means
 	// mbsync.DefaultInterval.
 	SyncInterval time.Duration
 	// AgentOptions configure the agent API handler (e.g. agentapi.WithClock).
@@ -76,6 +58,12 @@ type Config struct {
 	// Logf logs sync progress; nil uses log.Printf.
 	Logf func(format string, args ...any)
 }
+
+// ErrGmailAPIRemoved is the sync error of an account an older version
+// connected through the Gmail API. It wraps mailsrc.ErrReauth, so sync marks
+// the account "needs reconnect" with this message and stops its loop.
+var ErrGmailAPIRemoved = fmt.Errorf("%w: MailBroker no longer reads mail through the Gmail API; "+
+	"switch this account to IMAP with the Switch to IMAP form on the Accounts page", mailsrc.ErrReauth)
 
 // App is the assembled server. Set any Runner hooks (NewTicker, OnPass)
 // before calling Start.
@@ -103,16 +91,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.AdminPort > 0 && (cfg.AgentPort <= 0 || cfg.AgentPort == cfg.AdminPort) {
 		return nil, fmt.Errorf("app: the admin port (%d) needs a different agent port (got %d)", cfg.AdminPort, cfg.AgentPort)
 	}
-	gmailConfigured := cfg.OAuth != nil || cfg.LoadOAuth != nil
-	oauthFor := func() (*oauth2.Config, error) {
-		switch {
-		case cfg.OAuth != nil:
-			return cfg.OAuth, nil
-		case cfg.LoadOAuth != nil:
-			return cfg.LoadOAuth()
-		}
-		return nil, errors.New("no Google OAuth client is configured")
-	}
 	key, err := secrets.DatabaseKey(cfg.Secrets)
 	if err != nil {
 		return nil, err
@@ -121,19 +99,13 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	tokens := gmailsrc.SecretsTokenStore{Store: cfg.Secrets}
 	syncer := mbsync.New(st, func(ctx context.Context, acct store.Account) (mailsrc.Source, error) {
 		switch acct.Provider {
 		case mailsrc.ProviderGmailAPI, "":
-			oc, err := oauthFor()
-			if err != nil {
-				return nil, err
-			}
-			c, err := gmailsrc.NewAccountClient(ctx, oc, tokens, acct.Email, cfg.GmailOptions...)
-			if err != nil {
-				return nil, err
-			}
-			return gmailsrc.NewSource(c), nil
+			// The Gmail API source is gone (issue 0038). ErrReauth marks the
+			// account "needs reconnect" and stops its loop; its stored mail
+			// stays readable until it is switched to IMAP.
+			return nil, ErrGmailAPIRemoved
 		case mailsrc.ProviderIMAP:
 			return imapSource(ctx, st, cfg.Secrets, acct, cfg.IMAPTLSConfig)
 		default:
@@ -161,22 +133,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		// Group saves re-match and backfill right away. The Syncer's lock
 		// keeps that from overlapping the Runner's passes.
 		adm.SetGroupSync(admin.SyncerGroupSync(syncer))
-		if gmailConfigured {
-			if err := adm.SetGmail(admin.GmailConfig{
-				OAuth:           cfg.OAuth,
-				LoadOAuth:       cfg.LoadOAuth,
-				CredentialsFile: cfg.CredentialsFile,
-				Secrets:         cfg.Secrets,
-				ClientOptions:   cfg.GmailOptions,
-				OnAccountChange: a.accountChanged,
-			}); err != nil {
-				st.Close()
-				return nil, err
-			}
-		}
-		// IMAP accounts need only the Keychain (for the app password), so
-		// they can always be added. Saving one starts its sync through the
-		// same hook as Gmail.
+		// IMAP accounts need only the Keychain (for the app password).
+		// Adding, switching or reconnecting one starts its sync through
+		// OnAccountChange.
 		if err := adm.SetIMAP(admin.IMAPConfig{
 			Secrets:         cfg.Secrets,
 			OnAccountChange: a.accountChanged,

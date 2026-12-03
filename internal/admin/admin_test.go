@@ -265,7 +265,7 @@ func TestOriginRequiredOnWrites(t *testing.T) {
 	}
 
 	// JSON fetch writes are held to the same rule.
-	r = b.do("POST", "/admin/accounts/connect", []byte(`{}`), map[string]string{
+	r = b.do("POST", "/admin/accounts/1/switch-imap/test", []byte(`{}`), map[string]string{
 		"Content-Type": "application/json", csrfHeader: b.csrf, "Origin": "http://evil.example"})
 	wantStatus(t, "cross-origin fetch", r, http.StatusForbidden)
 
@@ -297,7 +297,7 @@ func TestAgentKeyRefusedOnAdminRoutes(t *testing.T) {
 	}
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/admin/"}, {"GET", "/admin/keys"}, {"GET", "/admin/accounts/callback"},
-		{"POST", "/admin/keys"}, {"POST", "/admin/accounts/connect"}, {"GET", "/admin/static/admin.css"},
+		{"POST", "/admin/keys"}, {"POST", "/admin/accounts/1/switch-imap"}, {"GET", "/admin/static/admin.css"},
 	} {
 		for _, hdr := range []map[string]string{
 			{"Authorization": "Bearer " + token, csrfHeader: b.csrf},
@@ -323,11 +323,11 @@ func TestCSRFRejection(t *testing.T) {
 
 	// fetch-style requests: X-CSRF-Token header.
 	for _, tok := range []string{"", "wrong", good + "x"} {
-		r := b.do("POST", "/admin/accounts/connect", []byte(`{}`), map[string]string{csrfHeader: tok})
+		r := b.do("POST", "/admin/accounts/1/switch-imap/test", []byte(`{}`), map[string]string{csrfHeader: tok})
 		wantStatus(t, "connect with CSRF "+tok, r, http.StatusForbidden)
 	}
-	// Past the CSRF check, connect says Gmail isn't configured.
-	wantStatus(t, "connect with CSRF", b.post("/admin/accounts/connect", map[string]string{}), http.StatusServiceUnavailable)
+	// Past the CSRF check, the switch test says IMAP isn't enabled.
+	wantStatus(t, "switch test with CSRF", b.post("/admin/accounts/1/switch-imap/test", map[string]string{}), http.StatusServiceUnavailable)
 
 	// Form posts: the csrf field.
 	form := func(v url.Values) resp {
@@ -387,8 +387,8 @@ func TestRouterAndLayout(t *testing.T) {
 	}
 	js := b.get("/admin/static/admin.js")
 	wantStatus(t, "static js", js, http.StatusOK)
-	if s := string(js.body); !strings.Contains(s, "data-json-redirect") || strings.Contains(s, "navigator.credentials") {
-		t.Error("admin.js should keep data-json-redirect and drop the passkey ceremonies")
+	if s := string(js.body); !strings.Contains(s, "data-imap-form") || strings.Contains(s, "navigator.credentials") || strings.Contains(s, "json-redirect") {
+		t.Error("admin.js should keep the IMAP test button and drop the passkey ceremonies and the OAuth redirect")
 	}
 	defer func() {
 		if recover() == nil {

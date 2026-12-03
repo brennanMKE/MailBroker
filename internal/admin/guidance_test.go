@@ -11,9 +11,7 @@ import (
 	"time"
 
 	"github.com/brennanMKE/mailbroker/internal/model"
-	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
-	"golang.org/x/oauth2"
 )
 
 // stepRe captures each checklist step's id and done state on the home page.
@@ -47,28 +45,8 @@ func wantSteps(t *testing.T, what string, got map[string]bool, done ...string) {
 	}
 }
 
-// setOAuth gives the admin an OAuth client loaded through LoadOAuth, which
-// fails until ok is set, like a credentials file that appears later.
-func setOAuth(t *testing.T, e *testEnv, ok *bool) {
-	t.Helper()
-	err := e.admin.SetGmail(GmailConfig{
-		LoadOAuth: func() (*oauth2.Config, error) {
-			if !*ok {
-				return nil, fmt.Errorf("open credentials.json: %w", os.ErrNotExist)
-			}
-			return &oauth2.Config{ClientID: "id", ClientSecret: "secret"}, nil
-		},
-		Secrets: secrets.NewMemory(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestHomeChecklist(t *testing.T) {
 	e := newEnv(t)
-	oauthOK := false
-	setOAuth(t, e, &oauthOK)
 	b := e.open()
 	ctx := context.Background()
 
@@ -82,10 +60,10 @@ func TestHomeChecklist(t *testing.T) {
 		t.Error("empty: the checklist still asks for Google OAuth setup")
 	}
 
-	// Partly set up: credentials, an account, a group without members (not
-	// enough), a key with no groups (not enough), a holiday.
-	oauthOK = true
-	if _, err := e.store.CreateAccount(ctx, "me@example.com"); err != nil {
+	// Partly set up: an account, a group without members (not enough), a
+	// key with no groups (not enough), a holiday.
+	if _, err := e.store.CreateIMAPAccount(ctx, "me@example.com", store.IMAPSettings{
+		Host: "imap.example.com", Port: 993, Username: "me@example.com", TLS: store.IMAPTLSImplicit}); err != nil {
 		t.Fatal(err)
 	}
 	g := e.group("Boat")
@@ -134,13 +112,13 @@ func TestHomeChecklist(t *testing.T) {
 	}
 }
 
-// TestHomeChecklistWithoutGmail: with no Google OAuth client at all, an
-// IMAP account completes the account step.
-func TestHomeChecklistWithoutGmail(t *testing.T) {
-	e := newEnv(t) // no SetGmail
+// TestHomeChecklistIMAPAccount: an IMAP account completes the account step,
+// with no Google setup at all.
+func TestHomeChecklistIMAPAccount(t *testing.T) {
+	e := newEnv(t)
 	b := e.open()
 	steps, _ := homeSteps(t, b)
-	wantSteps(t, "no Gmail", steps)
+	wantSteps(t, "no account", steps)
 	if _, err := e.store.CreateIMAPAccount(context.Background(), "me@icloud.com", store.IMAPSettings{
 		Host: "imap.mail.me.com", Port: 993, Username: "me@icloud.com", TLS: store.IMAPTLSImplicit}); err != nil {
 		t.Fatal(err)
@@ -151,8 +129,6 @@ func TestHomeChecklistWithoutGmail(t *testing.T) {
 
 func TestHomeSummaryCounts(t *testing.T) {
 	e := newEnv(t)
-	ok := true
-	setOAuth(t, e, &ok)
 	ctx := context.Background()
 	// A thread that arrived two weeks ago with a 1-day deadline: overdue.
 	_, gid := needsReplyThread(t, e.store, e.now().Add(-14*24*time.Hour))

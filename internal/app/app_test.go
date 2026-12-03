@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -9,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
-
+	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
 )
@@ -20,12 +20,11 @@ const (
 	testAdminPort = 18026
 )
 
-func newTestApp(t *testing.T, oauth *oauth2.Config) *App {
+func newTestApp(t *testing.T) *App {
 	t.Helper()
 	a, err := New(context.Background(), Config{
 		Secrets:   secrets.NewMemory(),
 		DBPath:    filepath.Join(t.TempDir(), "mailbroker.db"),
-		OAuth:     oauth,
 		AgentPort: testAgentPort,
 		AdminPort: testAdminPort,
 		Logf:      t.Logf,
@@ -78,7 +77,7 @@ func runRoutes(t *testing.T, h http.Handler, tests []routeCase) {
 // /healthz. The admin is 404 there, so a sandbox that allows the agent port
 // doesn't reach the admin.
 func TestAgentHandlerRoutes(t *testing.T) {
-	a := newTestApp(t, nil)
+	a := newTestApp(t)
 	local := "localhost:18025"
 	runRoutes(t, a.AgentHandler(), []routeCase{
 		{name: "healthz", method: "GET", host: local, path: "/healthz", code: 200, body: "ok"},
@@ -94,7 +93,7 @@ func TestAgentHandlerRoutes(t *testing.T) {
 		{name: "no admin pages on the agent port", method: "GET", host: local, path: "/admin/keys", code: 404},
 		{name: "no admin writes on the agent port", method: "POST", host: local, path: "/admin/keys", code: 404},
 		{name: "no admin assets on the agent port", method: "GET", host: local, path: "/admin/static/admin.js", code: 404},
-		{name: "no OAuth callback on the agent port", method: "GET", host: local, path: "/admin/accounts/callback?state=x", code: 404},
+		{name: "no accounts page on the agent port", method: "GET", host: local, path: "/admin/accounts", code: 404},
 		{name: "root is 404", method: "GET", host: local, path: "/", code: 404},
 		{name: "foreign host", method: "GET", host: "evil.example:18025", path: "/healthz", code: 403},
 		{name: "foreign host on mcp", method: "POST", host: "evil.example", path: "/mcp", code: 403},
@@ -104,7 +103,7 @@ func TestAgentHandlerRoutes(t *testing.T) {
 // TestAdminHandlerRoutes: the admin port serves the admin with no sign-in,
 // and the agent API is 404 there.
 func TestAdminHandlerRoutes(t *testing.T) {
-	a := newTestApp(t, nil)
+	a := newTestApp(t)
 	if a.Admin == nil {
 		t.Fatal("Admin is nil with an AdminPort set")
 	}
@@ -180,10 +179,15 @@ func TestNoAdminWithoutAdminPort(t *testing.T) {
 // the server's context, not the request's, and disconnecting stops it.
 func TestAccountChangeStartsAndStopsSync(t *testing.T) {
 	ctx := context.Background()
-	a := newTestApp(t, &oauth2.Config{ClientID: "test"})
+	a := newTestApp(t)
 	tick := make(chan time.Time)
 	a.Runner.NewTicker = func(time.Duration) (<-chan time.Time, func()) { return tick, func() {} }
-	acct, err := a.Store.CreateAccount(ctx, "me@mine.com")
+	// A source that is offline: each pass fails without ending the loop.
+	a.Syncer.Source = func(context.Context, store.Account) (mailsrc.Source, error) {
+		return nil, errors.New("offline")
+	}
+	acct, err := a.Store.CreateIMAPAccount(ctx, "me@mine.com", store.IMAPSettings{
+		Host: "imap.mine.com", Port: 993, Username: "me@mine.com", TLS: store.IMAPTLSImplicit})
 	if err != nil {
 		t.Fatal(err)
 	}

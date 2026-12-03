@@ -80,7 +80,6 @@ func TestToolsHaveNoMailboxWrite(t *testing.T) {
 // mailboxPackages are packages that can reach a mailbox, its credentials
 // or a way to send mail. The agent API must not import any of them.
 var mailboxPackages = []string{
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc",
 	"github.com/brennanMKE/mailbroker/internal/imapsrc",
 	"github.com/brennanMKE/mailbroker/internal/secrets",
 	"github.com/emersion/",

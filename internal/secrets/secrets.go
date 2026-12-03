@@ -1,18 +1,15 @@
-// Package secrets keeps MailBroker's secrets (the database key and the Gmail
-// OAuth tokens) out of files. On macOS they live in the login Keychain as
+// Package secrets keeps MailBroker's secrets (the database key and the IMAP
+// app passwords) out of files. On macOS they live in the login Keychain as
 // generic passwords under the service "com.mailbroker"; tests use the
 // in-memory store.
 package secrets
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
-
-	"golang.org/x/oauth2"
 )
 
 // Service is the Keychain service every MailBroker secret is stored under.
@@ -22,7 +19,9 @@ const Service = "com.mailbroker"
 const (
 	// DatabaseKeyName holds the 32-byte SQLCipher key.
 	DatabaseKeyName = "database-key"
-	// tokenPrefix is followed by the account's email address.
+	// tokenPrefix is followed by the account's email address. Only
+	// accounts connected through the Gmail API, which MailBroker no longer
+	// has (issue 0038), stored a token under it.
 	tokenPrefix = "gmail-token/"
 )
 
@@ -105,7 +104,7 @@ func DatabaseKey(s Store) ([]byte, error) {
 	return key, nil
 }
 
-// TokenName is the secret name for an account's OAuth token:
+// TokenName is the secret name of an account's old Gmail API OAuth token:
 // "gmail-token/<email>", with the email trimmed and lower-cased.
 func TokenName(email string) (string, error) {
 	e := strings.ToLower(strings.TrimSpace(email))
@@ -115,41 +114,9 @@ func TokenName(email string) (string, error) {
 	return tokenPrefix + e, nil
 }
 
-// SaveToken stores an account's OAuth token as JSON.
-func SaveToken(s Store, email string, tok *oauth2.Token) error {
-	if tok == nil {
-		return errors.New("secrets: token is nil")
-	}
-	name, err := TokenName(email)
-	if err != nil {
-		return err
-	}
-	b, err := json.Marshal(tok)
-	if err != nil {
-		return fmt.Errorf("secrets: encode token: %w", err)
-	}
-	return s.Set(name, b)
-}
-
-// LoadToken returns an account's OAuth token, or an error wrapping
-// ErrNotFound if the account has never been connected.
-func LoadToken(s Store, email string) (*oauth2.Token, error) {
-	name, err := TokenName(email)
-	if err != nil {
-		return nil, err
-	}
-	b, err := s.Get(name)
-	if err != nil {
-		return nil, fmt.Errorf("secrets: load token for %s: %w", email, err)
-	}
-	var tok oauth2.Token
-	if err := json.Unmarshal(b, &tok); err != nil {
-		return nil, fmt.Errorf("secrets: decode token for %s: %w", email, err)
-	}
-	return &tok, nil
-}
-
-// DeleteToken removes an account's OAuth token.
+// DeleteToken removes an account's old Gmail API OAuth token, when it is
+// switched to IMAP or disconnected. Deleting a missing token is not an
+// error.
 func DeleteToken(s Store, email string) error {
 	name, err := TokenName(email)
 	if err != nil {

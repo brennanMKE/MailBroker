@@ -15,7 +15,7 @@ type Router struct {
 	mux *http.ServeMux
 }
 
-// Page registers a GET route: a page, a static asset or the OAuth callback.
+// Page registers a GET route: a page or a static asset.
 // There is no login; the guard middleware's Host check covers every route.
 func (rt *Router) Page(pattern string, h http.HandlerFunc) {
 	rt.mux.Handle(checkPattern(pattern), h)

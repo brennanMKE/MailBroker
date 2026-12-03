@@ -1,7 +1,7 @@
 // Package mailsrc is the provider-neutral seam between sync and a mail
 // provider. internal/sync reads every account through a Source; each
-// provider (the Gmail API in internal/gmailsrc, IMAP in internal/imapsrc)
-// implements it.
+// provider implements it. IMAP (internal/imapsrc) is the only one; the
+// Gmail API source was removed in issue 0038. Tests use fakes.
 //
 // IDs are opaque strings chosen by the source and stable within one account:
 // message IDs, thread IDs and the change cursor. Sync stores them as they
@@ -23,8 +23,9 @@ import (
 type Provider string
 
 const (
-	// ProviderGmailAPI reads mail with the Gmail REST API and an OAuth
-	// refresh token (internal/gmailsrc).
+	// ProviderGmailAPI marks an account an older version read with the
+	// Gmail REST API. That source was removed (issue 0038): such an account
+	// no longer syncs, and the Accounts page switches it to IMAP in place.
 	ProviderGmailAPI Provider = "gmail_api"
 	// ProviderIMAP reads mail over IMAP with a username and app password.
 	ProviderIMAP Provider = "imap"
@@ -114,8 +115,8 @@ type ThreadMerge struct {
 type Profile struct {
 	// Address is the account's primary email address.
 	Address string
-	// Cursor is the opaque change position for "now" (Gmail: the history
-	// ID in decimal).
+	// Cursor is the opaque change position for "now" (IMAP: each
+	// mailbox's UIDVALIDITY, UIDNEXT and HIGHESTMODSEQ).
 	Cursor string
 }
 
@@ -138,7 +139,7 @@ func (q Query) Empty() bool { return len(q.Addresses) == 0 && len(q.Domains) == 
 // Ref points at a message found by Search.
 type Ref struct {
 	// ID is the message ID. It may be empty when the source can only say
-	// which threads matched (the Gmail API searches threads).
+	// which threads matched.
 	ID string
 	// ThreadID is the source's thread ID. Sync requires it for now; see
 	// Message.ThreadID.
@@ -149,23 +150,23 @@ type Ref struct {
 type Message struct {
 	// ID is the source's message ID, unique and stable within the account.
 	ID string
-	// ThreadID is the source's thread ID. Sources with native threads (the
-	// Gmail API, Gmail's X-GM-THRID over IMAP) use theirs; the IMAP source
+	// ThreadID is the source's thread ID. Sources with native threads
+	// (Gmail's X-GM-THRID over IMAP) use theirs; the IMAP source
 	// builds the rest from Message-ID, In-Reply-To and References
 	// (model.AssignThreads). Sync skips a message without one.
 	ThreadID string
-	// Date is when the message arrived in the mailbox (Gmail's
-	// internalDate, IMAP's INTERNALDATE). Status deadlines count from it.
+	// Date is when the message arrived in the mailbox (IMAP's
+	// INTERNALDATE). Status deadlines count from it.
 	Date time.Time
 
-	// FromMe is true when the account owner sent the message (Gmail: the
-	// SENT label; IMAP: found in the Sent mailbox). It covers send-as
+	// FromMe is true when the account owner sent the message (IMAP: found
+	// in the Sent mailbox). It covers send-as
 	// aliases, which the From header alone may not.
 	FromMe bool
 	// Draft is true for an unsent draft. Sync ignores drafts when matching
 	// groups and computing status.
 	Draft bool
-	// Labels are the provider's own labels or flags (Gmail label IDs, IMAP
+	// Labels are the provider's own labels or flags (IMAP
 	// flags), stored for display only. Nothing in sync or status depends on
 	// their values.
 	Labels []string
@@ -190,7 +191,7 @@ type Message struct {
 	// Locations are the copies of the message an IMAP source found (e.g.
 	// one in All Mail and one in Sent). Sync stores them with the message,
 	// and the source uses them to map a later flag change or expunge back
-	// to it. Nil for sources without them (the Gmail API).
+	// to it. Nil for sources without them.
 	Locations []Location
 }
 

@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"testing"
-	"time"
-
-	"golang.org/x/oauth2"
 )
 
 // exerciseStore checks the Store contract; it runs against every
@@ -106,43 +103,23 @@ func TestDatabaseKeyDoesNotOverwriteOnReadError(t *testing.T) {
 	}
 }
 
-func TestTokenRoundTrip(t *testing.T) {
+// TestDeleteToken: switching an account from the old Gmail API source to
+// IMAP removes its OAuth token, stored under gmail-token/<email>.
+func TestDeleteToken(t *testing.T) {
 	s := NewMemory()
-	expiry := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	tok := &oauth2.Token{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: expiry}
-	if err := SaveToken(s, " Me@Example.com ", tok); err != nil {
+	if err := s.Set("gmail-token/me@example.com", []byte(`{"refresh_token":"x"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get("gmail-token/me@example.com"); err != nil {
-		t.Fatalf("token not stored under gmail-token/<email>: %v", err)
-	}
-	got, err := LoadToken(s, "me@example.com")
-	if err != nil {
+	if err := DeleteToken(s, " ME@example.com "); err != nil {
 		t.Fatal(err)
 	}
-	if got.AccessToken != "at" || got.RefreshToken != "rt" || got.TokenType != "Bearer" || !got.Expiry.Equal(expiry) {
-		t.Fatalf("LoadToken = %+v", got)
+	if _, err := s.Get("gmail-token/me@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("token still stored: %v", err)
 	}
-	if _, err := LoadToken(s, "other@example.com"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("LoadToken other account: err = %v, want ErrNotFound", err)
+	if err := DeleteToken(s, "me@example.com"); err != nil {
+		t.Fatalf("deleting a missing token: %v", err)
 	}
-	if err := DeleteToken(s, "ME@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadToken(s, "me@example.com"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("after DeleteToken: err = %v, want ErrNotFound", err)
-	}
-}
-
-func TestTokenRejectsEmptyEmailAndNilToken(t *testing.T) {
-	s := NewMemory()
-	if err := SaveToken(s, "  ", &oauth2.Token{}); err == nil {
-		t.Fatal("expected error for empty email")
-	}
-	if err := SaveToken(s, "me@example.com", nil); err == nil {
-		t.Fatal("expected error for nil token")
-	}
-	if _, err := LoadToken(s, ""); err == nil {
+	if err := DeleteToken(s, "  "); err == nil {
 		t.Fatal("expected error for empty email")
 	}
 }

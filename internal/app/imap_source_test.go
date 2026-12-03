@@ -13,7 +13,7 @@ import (
 
 func TestIMAPAccountGetsIMAPSource(t *testing.T) {
 	ctx := context.Background()
-	a := newTestApp(t, nil)
+	a := newTestApp(t)
 	acct, err := a.Store.CreateIMAPAccount(ctx, "me@example.com", store.IMAPSettings{
 		Host: "imap.example.com", Port: 993, Username: "me@example.com", TLS: store.IMAPTLSImplicit})
 	if err != nil {

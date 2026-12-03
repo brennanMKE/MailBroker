@@ -21,7 +21,7 @@
 //   - Each feature adds one file, e.g. groups.go, with an init function that
 //     calls registerRoutes (and registerNav for a top-level nav entry).
 //   - Routes go through Router: Page for GET pages (and the few GET routes
-//     such as the OAuth callback), Action for state-changing requests,
+//     such as static assets), Action for state-changing requests,
 //     which need the CSRF token.
 //   - Templates live in templates/. Each page file defines "content" (and
 //     optionally "title") and is rendered inside layout.html with
@@ -75,8 +75,7 @@ type Admin struct {
 	csrf      string // this process's CSRF token (see csrfToken)
 	pages     *pageSet
 	handler   http.Handler
-	gmail     *gmailAccounts // set by SetGmail (accounts.go)
-	imap      *IMAPConfig    // set by SetIMAP (imap.go)
+	imap      *IMAPConfig // set by SetIMAP (imap.go)
 }
 
 // New builds the admin handler.

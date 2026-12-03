@@ -440,7 +440,8 @@ func (a *Admin) imapAdd(w http.ResponseWriter, r *http.Request) {
 		if existing.Provider == mailsrc.ProviderIMAP {
 			fail(http.StatusConflict, existing.Email+" is already added. Use its Edit or Reconnect form in the list above to change it.", nil)
 		} else {
-			fail(http.StatusConflict, existing.Email+" is already connected through the Gmail API. Disconnect it there before adding it again with an app password.", nil)
+			fail(http.StatusConflict, existing.Email+" is already in the list, connected through the Gmail API, which MailBroker no longer uses. "+
+				"Use its Switch to IMAP form in the list above instead of adding it again: that keeps its thread status, dismissals, groups and agent keys.", nil)
 		}
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {

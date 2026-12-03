@@ -238,7 +238,7 @@ go vet ./...
 go test ./...       # read the output: your new tests must appear and pass
 ```
 
-Packages that need cgo (SQLCipher) or the Keychain build only on macOS. Keep pure logic (business days, MIME text, classifier) free of those dependencies so it tests anywhere. Tests must never call real Gmail. Use fakes or an `httptest` server.
+Packages that need cgo (SQLCipher) or the Keychain build only on macOS. Keep pure logic (business days, MIME text, classifier) free of those dependencies so it tests anywhere. Tests must never reach a real mail server. Use fakes, an `httptest` server or the in-process IMAP server (`internal/imapsrc/imaptest`).
 
 ### When the subagent can't finish
 
@@ -301,10 +301,10 @@ The `*` matches the U+202F. Substitute the actual timestamp; if you don't know w
 
 Module names match the target package layout in `docs/design.md`:
 
-- `Store` (`internal/store`), `Secrets` (`internal/secrets`), `Gmail` (`internal/gmailsrc`), `MIMEText` (`internal/mimetext`)
+- `Store` (`internal/store`), `Secrets` (`internal/secrets`), `MIMEText` (`internal/mimetext`)
 - `Model` (`internal/model`), `BizDays` (`internal/bizdays`), `Sync` (`internal/sync`)
 - `Admin` (`internal/admin`, web UI), `AgentAPI` (`internal/agentapi`, MCP + REST)
-- `IMAP` (the IMAP mail source), `SMTP` (sending approved drafts)
+- `IMAP` (`internal/imapsrc`, the only mail source; `Gmail` was `internal/gmailsrc`, removed in 0038), `SMTP` (sending approved drafts)
 - `CLI` (`cmd/mailbroker`), `Packaging`, `Docs`
 
 ## Milestones

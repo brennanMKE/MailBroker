@@ -99,4 +99,4 @@ nav.chooser a.active { background: var(--sage); color: var(--teal); }
 section.card h3 { margin: 0 0 .5rem; }
 form .buttons { display: flex; gap: .75rem; }
 details.edit form, td form label { font-size: .9rem; }
-details.gmail-api { margin-top: 2rem; }
+details.switch { margin: .5rem 0; }

@@ -44,7 +44,6 @@ const (
 //	{
 //	  "port": 8025,
 //	  "admin_port": 8026,
-//	  "credentials_file": "~/Library/Application Support/MailBroker/credentials.json",
 //	  "database": "~/Library/Application Support/MailBroker/mailbroker.db",
 //	  "sync_interval": "5m"
 //	}
@@ -57,11 +56,14 @@ type Config struct {
 	// AdminPort is the loopback port for the web admin (/admin/). It has no
 	// login: agent sandboxes must not be allowed to reach it.
 	AdminPort int `json:"admin_port,omitempty"`
-	// CredentialsFile is the Google OAuth "Desktop app" client JSON.
-	CredentialsFile string `json:"credentials_file,omitempty"`
+	// LegacyCredentialsFile is the Google OAuth client file of the Gmail
+	// API source, which was removed (issue 0038). It is accepted so an
+	// older config still loads, and otherwise ignored.
+	LegacyCredentialsFile string `json:"credentials_file,omitempty"`
 	// Database is the SQLCipher database file.
 	Database string `json:"database,omitempty"`
-	// SyncInterval is how often Gmail history is polled, as a Go duration
+	// SyncInterval is how often each account is polled for new mail, as a
+	// Go duration
 	// ("5m", "90s").
 	SyncInterval Duration `json:"sync_interval,omitempty"`
 }
@@ -84,7 +86,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
-// minSyncInterval keeps a typo like "5s" from hammering Gmail's quota.
+// minSyncInterval keeps a typo like "5s" from hammering the mail server.
 const minSyncInterval = 30 * time.Second
 
 // dataDir is MailBroker's folder, ~/Library/Application Support/MailBroker.
@@ -153,22 +155,17 @@ func (c *Config) resolve(base string) error {
 	if err != nil {
 		return err
 	}
-	if c.CredentialsFile == "" {
-		c.CredentialsFile = filepath.Join(dir, "credentials.json")
-	}
 	if c.Database == "" {
 		c.Database = filepath.Join(dir, "mailbroker.db")
 	}
-	for _, p := range []*string{&c.CredentialsFile, &c.Database} {
-		v, err := expandHome(*p)
-		if err != nil {
-			return err
-		}
-		if !filepath.IsAbs(v) {
-			v = filepath.Join(base, v)
-		}
-		*p = filepath.Clean(v)
+	v, err := expandHome(c.Database)
+	if err != nil {
+		return err
 	}
+	if !filepath.IsAbs(v) {
+		v = filepath.Join(base, v)
+	}
+	c.Database = filepath.Clean(v)
 	switch d := time.Duration(c.SyncInterval); {
 	case d == 0:
 		c.SyncInterval = Duration(mbsync.DefaultInterval)
