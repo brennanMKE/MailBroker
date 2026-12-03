@@ -150,3 +150,64 @@ func (s *Store) RevokeAgentKey(ctx context.Context, id int64) error {
 func (s *Store) TouchAgentKey(ctx context.Context, id int64, t time.Time) error {
 	return execOne(ctx, s.db, `UPDATE agent_keys SET last_used = ? WHERE id = ?`, toMillis(t), id)
 }
+
+// SetGroupKeys makes exactly keyIDs, among the keys not revoked, able to see
+// groupID: it adds the group to those keys and removes it from the other
+// unrevoked keys. Each key's other groups are unchanged, and revoked keys are
+// left alone. It returns the key IDs that gained and lost the group.
+func (s *Store) SetGroupKeys(ctx context.Context, groupID int64, keyIDs []int64) (added, removed []int64, err error) {
+	if _, err := s.GetGroup(ctx, groupID); err != nil {
+		return nil, nil, err
+	}
+	want := map[int64]bool{}
+	for _, id := range keyIDs {
+		want[id] = true
+	}
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT k.id, EXISTS(SELECT 1 FROM agent_key_groups kg WHERE kg.key_id = k.id AND kg.group_id = ?)
+			FROM agent_keys k WHERE k.revoked_at IS NULL ORDER BY k.id`, groupID)
+		if err != nil {
+			return err
+		}
+		has := map[int64]bool{}
+		var active []int64
+		for rows.Next() {
+			var id int64
+			var in bool
+			if err := rows.Scan(&id, &in); err != nil {
+				rows.Close()
+				return err
+			}
+			active = append(active, id)
+			has[id] = in
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for id := range want {
+			if _, ok := has[id]; !ok {
+				return fmt.Errorf("%w: agent key %d", ErrNotFound, id)
+			}
+		}
+		for _, id := range active {
+			switch {
+			case want[id] && !has[id]:
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO agent_key_groups(key_id, group_id) VALUES (?, ?)`, id, groupID); err != nil {
+					return err
+				}
+				added = append(added, id)
+			case !want[id] && has[id]:
+				if _, err := tx.ExecContext(ctx, `DELETE FROM agent_key_groups WHERE key_id = ? AND group_id = ?`, id, groupID); err != nil {
+					return err
+				}
+				removed = append(removed, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: set group keys: %w", err)
+	}
+	return added, removed, nil
+}

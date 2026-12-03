@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	gosync "sync"
@@ -96,6 +97,57 @@ type groupForm struct {
 	Members   string // one per line
 	StartDate string
 	Deadline  string
+	Keys      []keyChoice // unrevoked agent keys, ticked if they can see the group
+}
+
+// keyChoice is one agent key on the group form (#0045).
+type keyChoice struct {
+	ID      int64
+	Name    string
+	Checked bool
+}
+
+// keyChoices lists the unrevoked agent keys, ticking those in checked.
+func (a *Admin) keyChoices(ctx context.Context, checked map[int64]bool) ([]keyChoice, error) {
+	keys, err := a.store.ListAgentKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []keyChoice
+	for _, k := range keys {
+		if !k.Revoked() {
+			out = append(out, keyChoice{ID: k.ID, Name: k.Name, Checked: checked[k.ID]})
+		}
+	}
+	return out, nil
+}
+
+// groupKeyIDs returns the unrevoked keys that can see the group.
+func (a *Admin) groupKeyIDs(ctx context.Context, groupID int64) (map[int64]bool, error) {
+	keys, err := a.store.ListAgentKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]bool{}
+	for _, k := range keys {
+		if !k.Revoked() && slices.Contains(k.GroupIDs, groupID) {
+			out[k.ID] = true
+		}
+	}
+	return out, nil
+}
+
+// setGroupKeys gives exactly the ticked keys access to the group and audits
+// the change. Nothing is granted that wasn't ticked.
+func (a *Admin) setGroupKeys(r *http.Request, g store.Group, keyIDs []int64) error {
+	added, removed, err := a.store.SetGroupKeys(r.Context(), g.ID, keyIDs)
+	if err != nil {
+		return err
+	}
+	if len(added)+len(removed) > 0 {
+		a.audit(r, "admin.group.keys", fmt.Sprintf("%s (group %d); keys added %v, removed %v", g.Name, g.ID, added, removed))
+	}
+	return nil
 }
 
 type groupRow struct {
@@ -220,6 +272,12 @@ func (a *Admin) defaultStartDate(ctx context.Context) string {
 
 func (a *Admin) newGroupPage(w http.ResponseWriter, r *http.Request) {
 	f := groupForm{StartDate: a.defaultStartDate(r.Context()), Deadline: strconv.Itoa(defaultDeadline)}
+	keys, err := a.keyChoices(r.Context(), nil) // none ticked: a new group is visible to no key until chosen
+	if err != nil {
+		a.pageError(w, "list keys", err)
+		return
+	}
+	f.Keys = keys
 	a.renderGroups(w, r, http.StatusOK, View{Title: "New group"}, groupsData{Mode: "edit", Form: f})
 }
 
@@ -273,6 +331,14 @@ func (a *Admin) editGroupPage(w http.ResponseWriter, r *http.Request) {
 	}
 	f := groupForm{ID: g.ID, Name: g.Name, Members: strings.Join(memberLines(ms), "\n"),
 		StartDate: g.StartDate, Deadline: strconv.Itoa(g.DeadlineBusinessDays)}
+	has, err := a.groupKeyIDs(r.Context(), g.ID)
+	if err == nil {
+		f.Keys, err = a.keyChoices(r.Context(), has)
+	}
+	if err != nil {
+		a.pageError(w, "list keys", err)
+		return
+	}
 	a.renderGroups(w, r, http.StatusOK, View{Title: g.Name}, groupsData{Mode: "edit", Form: f, Pending: pending})
 }
 
@@ -341,6 +407,7 @@ type parsedGroup struct {
 	members  []store.Member
 	start    string
 	deadline int
+	keys     []int64 // agent keys ticked to see the group
 }
 
 // parseGroupForm reads and validates the form. It returns the submitted
@@ -377,6 +444,32 @@ func (a *Admin) parseGroupForm(r *http.Request, id int64) (groupForm, parsedGrou
 		errs = append(errs, fmt.Sprintf("The deadline must be a whole number of business days from 0 to %d.", maxDeadline))
 	}
 	p.deadline = n
+	ticked := map[int64]bool{}
+	for _, v := range r.PostForm["key"] {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			errs = append(errs, "Unknown agent key.")
+			continue
+		}
+		ticked[id] = true
+	}
+	keys, err := a.keyChoices(r.Context(), ticked)
+	if err != nil {
+		errs = append(errs, "Could not list agent keys; try again.")
+		log.Printf("admin: groups: list keys: %v", err)
+	}
+	f.Keys = keys
+	listed := map[int64]bool{}
+	for _, k := range keys {
+		listed[k.ID] = true
+	}
+	for id := range ticked {
+		if !listed[id] {
+			errs = append(errs, "Unknown or revoked agent key; reload the page and try again.")
+			break
+		}
+		p.keys = append(p.keys, id)
+	}
 	return f, p, errs
 }
 
@@ -415,6 +508,10 @@ func (a *Admin) createGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "admin.group.create", fmt.Sprintf("%s (group %d); %d members; start %s; deadline %d",
 		g.Name, g.ID, len(p.members), p.start, p.deadline))
+	if err := a.setGroupKeys(r, g, p.keys); err != nil {
+		a.pageError(w, "set group keys", err)
+		return
+	}
 	done := a.applyGroupEdit(ctx, g.ID, len(changes) > 0, false)
 	if done == "saved" {
 		done = "created"
@@ -464,6 +561,10 @@ func (a *Admin) saveGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "admin.group.update", fmt.Sprintf("%s (group %d); +%d -%d members; start %s; deadline %d",
 		p.name, g.ID, len(add), len(remove), p.start, p.deadline))
+	if err := a.setGroupKeys(r, store.Group{ID: g.ID, Name: p.name}, p.keys); err != nil {
+		a.pageError(w, "set group keys", err)
+		return
+	}
 	done := a.applyGroupEdit(ctx, g.ID, len(changes) > 0, deadlineChanged)
 	http.Redirect(w, r, groupPath(g.ID)+"?done="+done, http.StatusSeeOther)
 }

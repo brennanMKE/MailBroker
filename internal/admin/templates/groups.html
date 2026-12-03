@@ -50,6 +50,12 @@
   <p class="help" data-help="start">MailBroker copies matching mail from this date on (a backfill), then keeps it up to date. Earlier mail is left out. New groups start 90 days back. An earlier date makes the first sync longer.</p>
   <label>Deadline in business days <input type="number" name="deadline" required min="0" max="260" value="{{.Deadline}}"></label>
   <p class="help" data-help="deadline">How long you have to reply before a thread is overdue. For example, 1 means by the same time on the next business day. Business days are Monday to Friday in your time zone, minus your holidays. Set those in <a href="/admin/settings">Settings</a>.</p>
+  <fieldset data-keys>
+    <legend>Agent keys that can see this group</legend>
+    {{range .Keys}}<label><input type="checkbox" name="key" value="{{.ID}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>
+    {{else}}<p class="sub" data-empty>No agent keys yet. <a href="/admin/keys">Create one</a> on the Agent keys page, then give it this group.</p>{{end}}
+  </fieldset>
+  <p class="help" data-help="keys">Only the keys ticked here can read this group's mail. A new group is visible to no key until you tick one: keys never gain groups on their own.</p>
   <button>{{if .ID}}Save group{{else}}Create group{{end}}</button>
   {{end}}
 </form>
