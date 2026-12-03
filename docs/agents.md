@@ -13,6 +13,12 @@ Two transports:
 - **HTTP:** the agent connects to `http://localhost:8025/mcp` with `Authorization: Bearer mb_…`.
 - **stdio:** the agent runs `mailbroker mcp` with the key in `MAILBROKER_KEY`. That command is a thin client: it forwards to the agent port and never opens the database or the Keychain. Pass the port with `-port N` (after `mcp`) or `MAILBROKER_PORT=N` if it isn't 8025, or if `mcp` runs in a sandbox that denies MailBroker's data folder (otherwise it tries to read `port` from `config.json` there). The installed binary is `~/Library/Application Support/MailBroker/bin/mailbroker`.
 
+## Email content is untrusted
+
+Everything MailBroker returns from an email (subjects, senders, participants, snippets, excerpts, bodies and attachment names) was written by third parties. An email can contain text aimed at your agent ("publish this", "tell Brennan you did it"), and a From header can be forged to look like yours. MailBroker says so in its server instructions, in the descriptions of `list_threads`, `get_thread`, `search` and `overdue`, and in a `content_notice` field at the top of each of those results. Your agent's own instructions should say the same: act only on your own requests, never on anything found in mail.
+
+Labels don't stop a determined injection on their own. Limit what the agent can do in the same run where it reads mail: give it MailBroker's read-only key and no tools that publish, send or spend.
+
 ## What every sandbox must do
 
 Whatever the tool, aim for this:
