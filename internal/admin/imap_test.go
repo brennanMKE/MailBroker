@@ -149,11 +149,15 @@ func TestIMAPPresetsOnAccountsPage(t *testing.T) {
 		"Outlook.com, Hotmail and Microsoft 365 accounts aren&#39;t supported yet", "requires signing in with OAuth",
 		// The read-only wording from #0036.
 		"data-readonly-note", "Read-only comes from MailBroker, not from the app password", "is <b>not limited</b>",
-		// The Gmail API steps stay reachable.
-		"Gmail API (older setup)", "Set up Gmail access",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("accounts page lacks %q", want)
+		}
+	}
+	// The Gmail API connection is gone (issue 0038).
+	for _, gone := range []string{"Gmail API (older setup)", "Set up Gmail access", "Connect Gmail", "console.cloud.google.com", "credentials_file"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("accounts page still has %q", gone)
 		}
 	}
 	if strings.Contains(body, "data-imap-form") {

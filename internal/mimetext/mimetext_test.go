@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	gmail "google.golang.org/api/gmail/v1"
 )
 
 // fixture reads testdata/name.
@@ -21,37 +19,36 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
-// leaf builds a Gmail API leaf part holding body as base64url data, the way
-// users.messages.get(format=full) returns it.
-func leaf(mimeType, charset string, body []byte) *gmail.MessagePart {
+// leaf builds a leaf part holding body as base64url data.
+func leaf(mimeType, charset string, body []byte) *Part {
 	ct := mimeType
 	if charset != "" {
 		ct += `; charset="` + charset + `"`
 	}
-	return &gmail.MessagePart{
+	return &Part{
 		MimeType: mimeType,
-		Headers:  []*gmail.MessagePartHeader{{Name: "Content-Type", Value: ct}},
-		Body:     &gmail.MessagePartBody{Data: base64.URLEncoding.EncodeToString(body), Size: int64(len(body))},
+		Headers:  []*Header{{Name: "Content-Type", Value: ct}},
+		Body:     &Body{Data: base64.URLEncoding.EncodeToString(body), Size: int64(len(body))},
 	}
 }
 
-func multipart(subtype string, parts ...*gmail.MessagePart) *gmail.MessagePart {
-	return &gmail.MessagePart{MimeType: "multipart/" + subtype, Body: &gmail.MessagePartBody{}, Parts: parts}
+func multipart(subtype string, parts ...*Part) *Part {
+	return &Part{MimeType: "multipart/" + subtype, Body: &Body{}, Parts: parts}
 }
 
-func message(subject string, payload *gmail.MessagePart) *gmail.Message {
-	payload.Headers = append(payload.Headers, &gmail.MessagePartHeader{Name: "Subject", Value: subject})
-	return &gmail.Message{Id: "m1", ThreadId: "t1", Payload: payload}
+func message(subject string, payload *Part) *Message {
+	payload.Headers = append(payload.Headers, &Header{Name: "Subject", Value: subject})
+	return &Message{Payload: payload}
 }
 
-func attachmentPart(name, mimeType string, size int64) *gmail.MessagePart {
-	return &gmail.MessagePart{
+func attachmentPart(name, mimeType string, size int64) *Part {
+	return &Part{
 		MimeType: mimeType,
 		Filename: name,
-		Headers: []*gmail.MessagePartHeader{
+		Headers: []*Header{
 			{Name: "Content-Disposition", Value: `attachment; filename="` + name + `"`},
 		},
-		Body: &gmail.MessagePartBody{AttachmentId: "att-" + name, Size: size},
+		Body: &Body{AttachmentID: "att-" + name, Size: size},
 	}
 }
 
@@ -76,7 +73,7 @@ func assertNotContains(t *testing.T, got string, nots ...string) {
 const gmailReplyWant = "Hi Jane,\n\nThursday works for the haul-out. I'll bring the survey report.\n\nThanks,\nBob"
 
 func TestExtractGmailAPIJSONFixture(t *testing.T) {
-	var msg gmail.Message
+	var msg Message
 	if err := json.Unmarshal(fixture(t, "gmail_reply_with_attachment.json"), &msg); err != nil {
 		t.Fatal(err)
 	}
@@ -177,14 +174,14 @@ func TestExtractFallsBackToHTMLWhenPlainEmpty(t *testing.T) {
 }
 
 func TestExtractMixedWithRelatedAndAttachments(t *testing.T) {
-	inline := &gmail.MessagePart{
+	inline := &Part{
 		MimeType: "image/png",
 		Filename: "logo.png",
-		Headers: []*gmail.MessagePartHeader{
+		Headers: []*Header{
 			{Name: "Content-Disposition", Value: `inline; filename="logo.png"`},
 			{Name: "Content-ID", Value: "<logo@example.com>"},
 		},
-		Body: &gmail.MessagePartBody{AttachmentId: "att-logo", Size: 2048},
+		Body: &Body{AttachmentID: "att-logo", Size: 2048},
 	}
 	msg := message("Quote for rigging", multipart("mixed",
 		multipart("alternative",
@@ -269,7 +266,7 @@ func TestExtractNilAndEmpty(t *testing.T) {
 	if text, atts := Extract(nil); text != "" || atts != nil {
 		t.Errorf("Extract(nil) = %q, %v", text, atts)
 	}
-	if text, atts := Extract(&gmail.Message{}); text != "" || atts != nil {
+	if text, atts := Extract(&Message{}); text != "" || atts != nil {
 		t.Errorf("Extract(empty) = %q, %v", text, atts)
 	}
 }

@@ -19,7 +19,7 @@ Whatever the tool, aim for this:
 
 1. **Allow the agent port only** (`localhost:8025`), and only if something inside the sandbox needs it.
 2. **Deny the admin port** (`localhost:8026`). Anything that can reach it can create keys, change groups and read all synced mail.
-3. **Deny reads of MailBroker's data and logs:** `~/Library/Application Support/MailBroker/` (config, credentials, database, binary) and `~/Library/Logs/MailBroker/`.
+3. **Deny reads of MailBroker's data and logs:** `~/Library/Application Support/MailBroker/` (config, database, binary) and `~/Library/Logs/MailBroker/`.
 4. Don't let the agent drive your real browser while MailBroker is running.
 
 How close each tool gets is below. Facts marked **unverified** come from neither the installed CLI nor a documentation page we could read; check them before relying on them.
@@ -255,4 +255,4 @@ MailBroker sends no alerts. Run an agent on your own schedule (cron, launchd, or
 
 For example, non-interactively: `claude -p "<prompt>"`, or `codex exec "<prompt>"`, or `opencode run "<prompt>"`. Run it with the same sandbox settings as above.
 
-Two fields depend on how the account reads mail. `overdue` sets `gmail_link` (a link to the thread in Gmail's web UI) only for threads of Gmail API accounts and leaves it out for IMAP accounts, whose IDs aren't Gmail thread IDs. `get_thread`'s `unread` is true for a Gmail API message with the `UNREAD` label and for an IMAP message without the `\Seen` flag, as of the last sync.
+Two fields depend on how the account reads mail. `overdue` sets `gmail_link` (a link to the thread in Gmail's web UI) only for threads of an account still connected through the old Gmail API (one not yet switched to IMAP) and leaves it out for IMAP accounts, whose IDs aren't Gmail thread IDs. `get_thread`'s `unread` is true for an IMAP message without the `\Seen` flag (or an old Gmail API message with the `UNREAD` label), as of the last sync.

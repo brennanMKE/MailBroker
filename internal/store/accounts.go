@@ -24,8 +24,10 @@ const (
 type Account struct {
 	ID    int64
 	Email string
-	// Provider says how the account reads mail. Accounts created before
-	// providers existed are mailsrc.ProviderGmailAPI.
+	// Provider says how the account reads mail: mailsrc.ProviderIMAP. An
+	// account an older version connected through the Gmail API is
+	// mailsrc.ProviderGmailAPI; it no longer syncs until it is switched to
+	// IMAP (SwitchToIMAP).
 	Provider mailsrc.Provider
 	// IMAP holds the connection settings of a mailsrc.ProviderIMAP account;
 	// it is empty for other providers. The password is in the Keychain.
@@ -87,7 +89,10 @@ func scanAccount(row interface{ Scan(...any) error }) (Account, error) {
 	return a, nil
 }
 
-// CreateAccount adds a Gmail API account in the connected state.
+// CreateAccount adds an account with the legacy Gmail API provider in the
+// connected state. MailBroker no longer reads mail that way (issue 0038)
+// and never creates one; tests use it for an account an older version
+// connected, which SwitchToIMAP converts.
 func (s *Store) CreateAccount(ctx context.Context, email string) (Account, error) {
 	return s.createAccount(ctx, email, mailsrc.ProviderGmailAPI, IMAPSettings{})
 }

@@ -838,6 +838,32 @@ func participants(headers ...string) []string {
 	return out
 }
 
+// MessageSourceID is the source ID a Source gives a message with this
+// Message-ID header: "mid:" plus the normalized ID. It is "" for a header
+// without a message ID; such a message gets a "uid:" ID from its location.
+func MessageSourceID(messageIDHeader string) string {
+	if ids := model.ParseMessageIDs(messageIDHeader); len(ids) > 0 {
+		return "mid:" + ids[0]
+	}
+	return ""
+}
+
+// GmailAPIThreadSourceID converts a thread ID from the Gmail API, which
+// MailBroker used before IMAP (issue 0038), to the ID a Source gives the
+// same thread on Gmail: the Gmail API's thread ID is X-GM-THRID in hex, and
+// a Source uses "native:" plus X-GM-THRID in decimal. It returns "" when id
+// isn't a Gmail API thread ID.
+func GmailAPIThreadSourceID(id string) string {
+	if id == "" || len(id) > 16 {
+		return ""
+	}
+	n, err := strconv.ParseUint(id, 16, 64)
+	if err != nil {
+		return ""
+	}
+	return model.ThreadKeyNative + strconv.FormatUint(n, 10)
+}
+
 // toSourceMessage parses a fetched message: headers from the raw message
 // (falling back to the envelope), the trimmed text and attachment metadata.
 func toSourceMessage(m Message, b box, validity uint32) fetched {
@@ -882,9 +908,7 @@ func toSourceMessage(m Message, b box, validity uint32) fetched {
 		out.Labels = append(out.Labels, f)
 	}
 	out.Locations = []mailsrc.Location{{Mailbox: b.name, UIDValidity: validity, UID: m.UID}}
-	if ids := model.ParseMessageIDs(out.MessageID); len(ids) > 0 {
-		out.ID = "mid:" + ids[0]
-	} else {
+	if out.ID = MessageSourceID(out.MessageID); out.ID == "" {
 		out.ID = fmt.Sprintf("uid:%s/%d/%d", b.name, validity, m.UID)
 	}
 	text, atts := mimetext.ExtractRaw(m.Raw)

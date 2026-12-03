@@ -1,5 +1,5 @@
 // Command mailbroker is a localhost server that syncs mail from groups of
-// senders out of Gmail into an encrypted local store, and lets AI agents
+// senders out of your mailbox (over IMAP) into an encrypted local store, and lets AI agents
 // query that store with group-scoped keys over MCP and REST.
 //
 //	mailbroker serve     run MCP (/mcp) and REST (/api/) on the agent port and the web admin (/admin/) on the admin port
@@ -18,7 +18,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -29,13 +28,10 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/brennanMKE/mailbroker/internal/agentapi"
 	"github.com/brennanMKE/mailbroker/internal/app"
-	"github.com/brennanMKE/mailbroker/internal/gmailsrc"
 	"github.com/brennanMKE/mailbroker/internal/mcpproxy"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 )
@@ -177,33 +173,24 @@ func (ls listeners) Close() {
 	}
 }
 
-// oauthLoader reads the OAuth client file on each use, so a file added or
-// replaced while the server runs takes effect without a restart. A missing
-// file is not fatal: the Accounts page shows how to create one.
-func oauthLoader(path string) func() (*oauth2.Config, error) {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		log.Printf("no Google OAuth client at %s: only the older Gmail API connection needs one (IMAP accounts don't)", path)
-	}
-	return func() (*oauth2.Config, error) { return gmailsrc.OAuthConfig(path) }
-}
-
 // serve runs the agent API on agentLs and the web admin on adminLs until ctx
 // is done.
 func serve(ctx context.Context, cfg *Config, sec secrets.Store, agentLs, adminLs listeners, stdout io.Writer) error {
 	defer agentLs.Close()
 	defer adminLs.Close()
+	if cfg.LegacyCredentialsFile != "" {
+		log.Printf("config: credentials_file is ignored: MailBroker no longer uses the Gmail API (accounts read mail over IMAP)")
+	}
 	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0o700); err != nil {
 		return fmt.Errorf("create database folder: %w", err)
 	}
 	a, err := app.New(ctx, app.Config{
-		Secrets:         sec,
-		DBPath:          cfg.Database,
-		LoadOAuth:       oauthLoader(cfg.CredentialsFile),
-		CredentialsFile: cfg.CredentialsFile,
-		SyncInterval:    time.Duration(cfg.SyncInterval),
-		AgentPort:       cfg.Port,
-		AdminPort:       cfg.AdminPort,
-		Logf:            log.Printf,
+		Secrets:      sec,
+		DBPath:       cfg.Database,
+		SyncInterval: time.Duration(cfg.SyncInterval),
+		AgentPort:    cfg.Port,
+		AdminPort:    cfg.AdminPort,
+		Logf:         log.Printf,
 	})
 	if err != nil {
 		return err

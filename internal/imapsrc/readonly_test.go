@@ -50,6 +50,10 @@ var readOnlyAPI = []string{
 	"Source.Message",
 	"Source.Changes",
 	"Source.TakeMerges",
+	// Pure ID functions for switching a Gmail API account to IMAP (#0038).
+	// They take strings and touch no connection.
+	"MessageSourceID",
+	"GmailAPIThreadSourceID",
 }
 
 // mutatingCommands change the mailbox, its flags or the account. CLOSE is
