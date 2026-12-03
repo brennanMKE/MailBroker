@@ -139,6 +139,13 @@ codesign --display --requirements - "$BIN_SRC" 2>&1 | sed -n 's/^\(# \)\{0,1\}de
 if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
 	echo "==> Stopping $LABEL"
 	launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+	# bootout returns before launchd has finished unloading; bootstrapping
+	# again too soon fails with "5: Input/output error".
+	i=0
+	while launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 && [ $i -lt 20 ]; do
+		sleep 0.5
+		i=$((i + 1))
+	done
 fi
 
 echo "==> Installing $BIN"
