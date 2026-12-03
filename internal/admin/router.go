@@ -10,23 +10,54 @@ import (
 // Router registers admin routes. Patterns are net/http ServeMux patterns
 // with a method and the full path, e.g. "GET /admin/groups" or
 // "POST /admin/groups/{id}/members".
+//
+// Every route needs a login session (login.go) unless it is registered with
+// PublicPage or PublicAction, which only the login page and the static
+// assets use. The guard middleware's Host, API-key and Origin checks cover
+// every route, public or not.
 type Router struct {
 	a   *Admin
 	mux *http.ServeMux
 }
 
-// Page registers a GET route: a page or a static asset.
-// There is no login; the guard middleware's Host check covers every route.
-func (rt *Router) Page(pattern string, h http.HandlerFunc) {
-	rt.mux.Handle(checkPattern(pattern), h)
+// Route is a registered admin route, for tests that walk them all.
+type Route struct {
+	Pattern string
+	Public  bool // served without a session
 }
 
-// Action registers a state-changing route (POST, PUT, DELETE). It requires
-// the CSRF token: forms include {{template "csrf" .}}, fetch calls send the
-// X-CSRF-Token header. The guard middleware has already checked the origin.
-func (rt *Router) Action(pattern string, h http.HandlerFunc) {
-	rt.mux.Handle(checkPattern(pattern), rt.a.RequireCSRF(h))
+func (rt *Router) handle(pattern string, public bool, h http.Handler) {
+	rt.a.routeList = append(rt.a.routeList, Route{Pattern: checkPattern(pattern), Public: public})
+	if !public {
+		h = rt.a.requireSession(h)
+	}
+	rt.mux.Handle(pattern, h)
 }
+
+// Page registers a GET route that needs a session: without one, a browser
+// is sent to the login page and a fetch call gets 401.
+func (rt *Router) Page(pattern string, h http.HandlerFunc) { rt.handle(pattern, false, h) }
+
+// Action registers a state-changing route (POST, PUT, DELETE) that needs a
+// session and the CSRF token: forms include {{template "csrf" .}}, fetch
+// calls send the X-CSRF-Token header. The guard middleware has already
+// checked the origin.
+func (rt *Router) Action(pattern string, h http.HandlerFunc) {
+	rt.handle(pattern, false, rt.a.RequireCSRF(h))
+}
+
+// PublicPage registers a GET route served without a session: only the
+// login page and the static assets it needs.
+func (rt *Router) PublicPage(pattern string, h http.HandlerFunc) { rt.handle(pattern, true, h) }
+
+// PublicAction registers a state-changing route served without a session
+// (only the login POST). It still needs the CSRF token.
+func (rt *Router) PublicAction(pattern string, h http.HandlerFunc) {
+	rt.handle(pattern, true, rt.a.RequireCSRF(h))
+}
+
+// Routes lists every registered admin route.
+func (a *Admin) Routes() []Route { return append([]Route(nil), a.routeList...) }
 
 func checkPattern(p string) string {
 	_, path, _ := strings.Cut(p, " ")
@@ -74,7 +105,9 @@ func (a *Admin) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	rt.Page("GET "+Prefix+"/static/", http.StripPrefix(Prefix+"/static/", http.FileServerFS(sub)).ServeHTTP)
+	// The static assets are the embedded CSS, JS and icons, the same for
+	// everyone, and the login page needs them.
+	rt.PublicPage("GET "+Prefix+"/static/", http.StripPrefix(Prefix+"/static/", http.FileServerFS(sub)).ServeHTTP)
 	for _, fn := range routeFuncs {
 		fn(a, rt)
 	}

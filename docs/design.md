@@ -15,20 +15,26 @@ Decided 2026-12-01. The Gmail API source was replaced by IMAP on 2026-12-02 (iss
 
 | Actor | Can | Cannot |
 |---|---|---|
-| You, in the web UI (admin port, unsandboxed) | Add mail accounts (IMAP with an app password); switch an account from the old Gmail API to IMAP; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
+| You, in the web UI (admin port, after Touch ID) | Add mail accounts (IMAP with an app password); switch an account from the old Gmail API to IMAP; manage groups, agent keys, time zone and holidays; dismiss and undo; view the audit log | — |
 | Agent (API key, MCP or REST) | Read threads and messages in the groups its key allows; mark a thread "no reply needed" | Change groups, keys or settings; see other groups; reach the mail server; send |
 | MailBroker server | Read mail over IMAP with an app password | Send, modify or delete mail (MailBroker's IMAP client can't; see Read-only mailbox access) |
 
 An app password opens the whole mailbox. Group filtering is enforced by MailBroker, and the password is kept from agents by the Keychain.
 
-### Trust boundary: the agent sandbox (decided 2026-12-01)
-Agents run under sandbox restrictions, and MailBroker doesn't. **The sandbox, not a MailBroker login, separates you from your agents.** Anything unsandboxed (you, your shell, your browser) is trusted, exactly as it is for the rest of your account. So:
+### Trust boundary: Touch ID on the admin, the sandbox around agents (issue 0049)
+Decided 2026-12-01 (no admin login; the sandbox was the only boundary), changed 2026-12-02: the admin now needs Touch ID or the Mac password, because a sandboxed agent with a shell can still reach localhost.
 
-- The admin UI has **no login**: no passkeys, sessions or setup code. It listens on its own **admin port**, which agent sandboxes must not allow.
-- Agents reach MailBroker only through the **agent port** (MCP and REST, with a group-scoped key) or through stdio `mailbroker mcp`. Stdio is a thin client that forwards to the agent port, so it never opens the database or Keychain, even if it runs inside a sandbox.
-- Agent sandboxes must also deny reads of MailBroker's data directory and logs.
-- Browser-level attacks still apply (any website can send requests to `localhost`), so every admin request is checked for a localhost `Host`, and every admin write for a matching `Origin` (or `Sec-Fetch-Site: same-origin`).
-- Not covered: agents that drive your real, unsandboxed browser (e.g. browser-extension or computer-use agents) could use the admin page. If you start using those, add a Touch ID prompt (LocalAuthentication) on admin writes.
+**The threat is a local agent.** Agent sandboxes (Agora's Seatbelt profile, for one) keep loopback open, and an agent with a shell can `curl` any localhost port. One successful prompt injection in an email could then read every thread and mint an agent key for every group, if the admin answered anyone who reached its port. So reaching the admin port is not enough:
+
+- **Every admin route needs a session** except `/healthz`, the login page (`GET`/`POST /admin/login`) and the static assets under `/admin/static/` (the same embedded CSS, JS and icons for everyone). Without a session, a browser page load is redirected to `/admin/login?next=<page>`; fetch calls (`Accept: application/json`, a non-navigate `Sec-Fetch-Mode` or an `X-CSRF-Token`) and every write get `401`. A test walks every registered route without a session (`admin.TestEveryRouteNeedsSession`).
+- **Login is Touch ID, with the Mac password as fallback.** The login page shows a short random code (6 characters, no look-alikes) and an **Unlock with Touch ID** button. The server, not the browser, calls macOS LocalAuthentication (`LAPolicyDeviceOwnerAuthentication`, `internal/localauth`, darwin-only cgo). The system prompt reads: *"mailbroker" is trying to open the MailBroker admin. Only approve if you just clicked Unlock in your browser and this code matches: K7MPQ2*. Any local process can load the login page and trigger a prompt; it can't make you approve one whose code your browser isn't showing.
+- **A code is single-use and expires after 2 minutes.** Only one prompt is shown at a time; a second login while one is pending is refused. After 3 failed or cancelled prompts, logins are refused for a minute without a prompt, doubling with each lockout in a row (up to 15 minutes); a success resets it. A prompt is dismissed after 60 seconds.
+- **Sessions:** a 32-byte random token in the `mb_admin` cookie (HttpOnly, SameSite=Strict, Path=/admin, no Secure flag because the admin is plain HTTP on localhost), compared in constant time. Sessions live in memory for 8 hours; a restart logs everyone out. **Log out** (a POST in the header) ends the session. After login the browser returns to the page it asked for, only ever a path under `/admin` (no open redirect).
+- **Every attempt is audited** as `admin.login` with outcome `ok`, `denied` or `cancelled` and the code; logouts as `admin.logout`.
+- **Prompts need the GUI session.** The server runs as a per-user LaunchAgent with `LimitLoadToSessionType Aqua`, so LocalAuthentication can show its prompt. If it can't (`LAErrorNotInteractive`), or the Mac has no password, or the build isn't macOS, the login page and the log say so (`localauth.ErrNoUI`, `ErrUnavailable`, `ErrUnsupported`), and those don't count toward the rate limit. With no authenticator configured, every login is refused.
+- **Browser attacks are still checked** on top of the session, since any website can send requests to `localhost`: every admin request needs a localhost `Host` (no DNS rebinding), and every write a same-origin `Origin` (or `Sec-Fetch-Site: same-origin`) and the per-process CSRF token. Admin routes refuse agent API keys.
+- **The sandbox still matters.** Agents reach MailBroker only through the **agent port** (MCP and REST, with a group-scoped key) or through stdio `mailbroker mcp`, a thin client that forwards to the agent port and never opens the database or Keychain. Agent sandboxes should still deny the admin port and reads of MailBroker's data directory and logs.
+- Not covered: an agent that controls your unlocked Mac's screen and input (computer use) could click Unlock and approve the prompt with your password. Don't give such an agent your Mac while MailBroker is running.
 
 ## Decisions
 
@@ -101,7 +107,7 @@ Every agent call is written to the audit log (key, tool, arguments, time).
 There are no server-side alerts. An agent run by your own scheduler calls `overdue` and tells you what's late.
 
 ### Web UI
-- Served only on the admin port, with no login (see Trust boundary). Writes require a same-origin `Origin`.
+- Served only on the admin port. Every page needs a Touch ID login (see Trust boundary). Writes also require a same-origin `Origin` and the CSRF token.
 - Pages:
   - Home: a getting-started checklist computed from the store until setup is done, then a status summary.
   - Accounts: add an IMAP account with an email address and an app password (provider presets for Gmail, iCloud, Fastmail and Yahoo, or Other with host, port, TLS mode and username). "Test connection" signs in and lists the mailboxes before anything is saved. The password goes only to the Keychain; Edit can replace it but never shows it, and an account whose login fails shows "reconnect" with a field for a new one. Outlook.com and Microsoft 365 are not supported (Microsoft requires OAuth for IMAP). An account from the retired Gmail API source shows the Switch to IMAP form instead (above). The page also says where read-only comes from (below).

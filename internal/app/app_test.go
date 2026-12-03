@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennanMKE/mailbroker/internal/admin/admintest"
 	"github.com/brennanMKE/mailbroker/internal/mailsrc"
 	"github.com/brennanMKE/mailbroker/internal/secrets"
 	"github.com/brennanMKE/mailbroker/internal/store"
@@ -27,6 +28,7 @@ func newTestApp(t *testing.T) *App {
 		DBPath:    filepath.Join(t.TempDir(), "mailbroker.db"),
 		AgentPort: testAgentPort,
 		AdminPort: testAdminPort,
+		AdminAuth: admintest.Allow(),
 		Logf:      t.Logf,
 	})
 	if err != nil {
@@ -100,8 +102,8 @@ func TestAgentHandlerRoutes(t *testing.T) {
 	})
 }
 
-// TestAdminHandlerRoutes: the admin port serves the admin with no sign-in,
-// and the agent API is 404 there.
+// TestAdminHandlerRoutes: the admin port serves the admin only after a
+// login, and the agent API is 404 there.
 func TestAdminHandlerRoutes(t *testing.T) {
 	a := newTestApp(t)
 	if a.Admin == nil {
@@ -111,13 +113,24 @@ func TestAdminHandlerRoutes(t *testing.T) {
 		t.Fatalf("admin origin %q", got)
 	}
 	local := "localhost:18026"
+	session := admintest.Login(t, a.AdminHandler(), local)
+	cookie := session.Name + "=" + session.Value
 	runRoutes(t, a.AdminHandler(), []routeCase{
 		{name: "healthz", method: "GET", host: local, path: "/healthz", code: 200, body: "ok"},
 		{name: "root redirects to admin", method: "GET", host: local, path: "/", code: 302, location: "/admin/"},
 		{name: "/admin redirects to /admin/", method: "GET", host: local, path: "/admin", code: 302, location: "/admin/"},
-		{name: "admin home, no sign-in", method: "GET", host: local, path: "/admin/", code: 200, body: "Agent keys"},
-		{name: "keys page, no sign-in", method: "GET", host: local, path: "/admin/keys", code: 200},
-		{name: "no sign-in page", method: "GET", host: local, path: "/admin/login", code: 404},
+		{name: "admin home without a login", method: "GET", host: local, path: "/admin/", code: 303,
+			location: "/admin/login?next=%2Fadmin%2F"},
+		{name: "keys page without a login", method: "GET", host: local, path: "/admin/keys", code: 303,
+			location: "/admin/login?next=%2Fadmin%2Fkeys"},
+		{name: "keys fetch without a login", method: "GET", host: local, path: "/admin/keys",
+			hdr: []string{"Accept", "application/json"}, code: 401},
+		{name: "admin write without a login", method: "POST", host: local, path: "/admin/keys",
+			hdr: []string{"Origin", "http://localhost:18026"}, code: 401},
+		{name: "admin home, logged in", method: "GET", host: local, path: "/admin/", hdr: []string{"Cookie", cookie},
+			code: 200, body: "Agent keys"},
+		{name: "keys page, logged in", method: "GET", host: local, path: "/admin/keys", hdr: []string{"Cookie", cookie}, code: 200},
+		{name: "login page", method: "GET", host: local, path: "/admin/login", code: 200, body: "Unlock with Touch ID"},
 		{name: "no setup page", method: "GET", host: local, path: "/admin/setup", code: 404},
 		{name: "favicon", method: "GET", host: local, path: "/admin/static/favicon.png", code: 200},
 		{name: "apple touch icon", method: "GET", host: local, path: "/admin/static/apple-touch-icon.png", code: 200},
@@ -132,7 +145,7 @@ func TestAdminHandlerRoutes(t *testing.T) {
 			hdr: []string{"Origin", "http://evil.example"}, code: 403},
 		{name: "admin write without Origin", method: "POST", host: local, path: "/admin/keys", code: 403},
 		{name: "same-origin admin write without CSRF", method: "POST", host: local, path: "/admin/keys",
-			hdr: []string{"Origin", "http://localhost:18026"}, code: 403, body: "CSRF"},
+			hdr: []string{"Origin", "http://localhost:18026", "Cookie", cookie}, code: 403, body: "CSRF"},
 		{name: "no mcp on the admin port", method: "POST", host: local, path: "/mcp", code: 404},
 		{name: "no mcp GET on the admin port", method: "GET", host: local, path: "/mcp", code: 404},
 		{name: "no REST on the admin port", method: "GET", host: local, path: "/api/groups",

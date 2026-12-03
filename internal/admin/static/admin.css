@@ -100,3 +100,8 @@ section.card h3 { margin: 0 0 .5rem; }
 form .buttons { display: flex; gap: .75rem; }
 details.edit form, td form label { font-size: .9rem; }
 details.switch { margin: .5rem 0; }
+
+/* Login (login.html) and the Log out button in the header. */
+header.top form.logout { margin: 0 0 0 auto; }
+header.top form.logout button { background: none; color: var(--ivory); font-weight: 400; border: 1px solid #f5eee166; }
+.login-code { font: 600 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .2em; margin: .25rem 0 1.25rem; }

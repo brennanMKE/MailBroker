@@ -172,7 +172,8 @@ func TestEmptyStateGuidance(t *testing.T) {
 		`data-help="start"`, `data-help="deadline"`, `href="/admin/settings"`)
 	check("/admin/threads", `data-empty="no-groups"`, "Create a group", "connect a mail account")
 	check("/admin/keys", "Create a group</a> first", "No keys yet.")
-	check("/admin/audit", "Nothing logged yet.", `href="/admin/keys"`)
+	// The login itself is the first audit entry.
+	check("/admin/audit", "admin.login")
 	check("/admin/accounts", "No accounts are connected yet.")
 	check("/admin/settings", "No holidays yet.")
 

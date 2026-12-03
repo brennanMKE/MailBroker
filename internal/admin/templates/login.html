@@ -1,0 +1,17 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card narrow login">
+<h1>Log in</h1>
+<p class="sub">The MailBroker admin can read your group mail and create agent keys, so it asks for Touch ID or your Mac password.</p>
+<p>Your code</p>
+<p class="login-code" data-login-code>{{.Code}}</p>
+<form method="post" action="/admin/login">
+  {{template "csrf" $}}
+  <input type="hidden" name="challenge" value="{{.Challenge}}">
+  <input type="hidden" name="next" value="{{.Next}}">
+  <button type="submit">Unlock with Touch ID</button>
+</form>
+<p class="muted">After you click Unlock, a macOS prompt asks for Touch ID or your password. Only approve it if it shows the code above. If a prompt appears when you didn't just click Unlock, something else on this Mac is trying to get in: cancel it. The code works once, within {{.Minutes}} minutes.</p>
+</section>
+{{end}}
+{{end}}

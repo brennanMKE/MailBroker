@@ -1,6 +1,6 @@
 # Connecting agents to MailBroker
 
-How to connect Claude Code, Codex and OpenCode to MailBroker, over HTTP or stdio, and how to sandbox each one. Read the README's [Security model](../README.md#security-model) first: **the agent sandbox is the only thing between your agents and MailBroker's admin**, because the admin has no login.
+How to connect Claude Code, Codex and OpenCode to MailBroker, over HTTP or stdio, and how to sandbox each one. Read the README's [Security model](../README.md#security-model) first. The admin asks for Touch ID or your Mac password, and **the agent sandbox should still keep agents on the agent port**, away from the admin port and MailBroker's data.
 
 You need:
 

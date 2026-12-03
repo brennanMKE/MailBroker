@@ -33,14 +33,17 @@ MailBroker sends no alerts itself. Run an agent on your own schedule and have it
   - the **agent port** (default 8025) serves MCP at `/mcp` and REST at `/api/`, and requires an agent key (`Authorization: Bearer mb_…`);
   - the **admin port** (default 8026) serves the web admin at `/admin/`, and serves no agent endpoints.
 
-### Trust model: the agent sandbox is the boundary
+### Trust model: Touch ID on the admin, a sandbox around agents
 
-The web admin has **no login**: no password, passkey or setup code. MailBroker doesn't try to tell you apart from your agents. Your agents' sandbox does that. Anything that runs unsandboxed (you, your shell, your browser) is trusted, as it is for everything else in your account. So:
+The web admin asks for **Touch ID, or your Mac password**, before it shows anything. Any program on your Mac can reach `localhost`, including an agent's shell inside a sandbox, so being able to reach the admin port isn't enough to use it.
 
-- **Run agents in a sandbox,** and allow them the **agent port only**. Never allow the admin port.
-- **Deny agents reads of MailBroker's data and logs:** `~/Library/Application Support/MailBroker/` and `~/Library/Logs/MailBroker/`.
+- **Logging in:** open the admin and you get the login page. It shows a short code, e.g. `K7MPQ2`, and an **Unlock with Touch ID** button. Click it and macOS asks: *"mailbroker" is trying to open the MailBroker admin. Only approve if you just clicked Unlock in your browser and this code matches: K7MPQ2*. Approve with Touch ID or your password, and you're back on the page you asked for.
+- **Only approve a prompt you just asked for,** with the code your browser shows. If a MailBroker prompt appears when you didn't click Unlock, something on your Mac is trying to get in: cancel it, and check the **Audit log**, which records every login attempt (`admin.login`).
+- A code works once, within 2 minutes. After 3 failed or cancelled prompts, logins pause for a minute (longer if it keeps happening). A login lasts 8 hours, until you click **Log out**, or until MailBroker restarts.
+- The admin needs your logged-in Mac session to show the prompt; `make install` sets that up (`LimitLoadToSessionType Aqua`). If the prompt can't be shown, the login page says why.
+- **Still run agents in a sandbox,** and allow them the **agent port only**. Deny them reads of MailBroker's data and logs: `~/Library/Application Support/MailBroker/` and `~/Library/Logs/MailBroker/`.
 - The admin still defends against websites: every admin request must have a localhost `Host`, and every write a same-origin `Origin` (or `Sec-Fetch-Site: same-origin`) and a CSRF token.
-- **Not covered:** an agent that drives your real, unsandboxed browser (a browser extension or a computer-use agent) could use the admin page. Don't give such an agent access while MailBroker is running.
+- **Not covered:** an agent that controls your Mac's screen and keyboard (a computer-use agent) could click Unlock and type your password. Don't give such an agent your Mac while MailBroker is running.
 
 [docs/agents.md](docs/agents.md) has the sandbox settings for Claude Code, Codex and OpenCode.
 
@@ -157,7 +160,7 @@ mailbroker version
 
 ## 4. First run
 
-1. Open **<http://localhost:8026/>** (it redirects to `/admin/`). Use `localhost`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin. There's nothing to sign in to. Until setup is done, the home page is a checklist of the steps below, each marked done or to do; after that it shows a short status summary.
+1. Open **<http://localhost:8026/>** (it redirects to `/admin/`). Use `localhost`, not `127.0.0.1`: admin writes are accepted only from the `localhost` origin. Log in with Touch ID or your Mac password (see [Trust model](#trust-model-touch-id-on-the-admin-a-sandbox-around-agents)). Until setup is done, the home page is a checklist of the steps below, each marked done or to do; after that it shows a short status summary.
 2. **Accounts:** choose your provider, enter your email address and the app password from step 1, and click **Test connection**. MailBroker signs in and reports the mailboxes it found (inbox, Sent and, on Gmail, All Mail) without saving anything; errors say what to fix (wrong password, two-step verification, IMAP turned off, server unreachable). Then click **Save account**: the password goes to the Keychain and the account starts syncing. If the provider later refuses the password, the account shows **Needs reconnect** with a field for a new app password. **Edit** changes the server settings or replaces the password; the saved one is never shown.
 3. **Groups:** create a group, e.g. "Boat Project". Add its members as email addresses or domains (a domain also matches its subdomains), a start date (how far back to sync, 90 days by default) and a reply deadline in business days. MailBroker backfills the group's mail, and keeps it current every `sync_interval`.
 4. **Settings:** set your time zone and holidays, which the business-day deadlines use.
